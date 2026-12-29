@@ -1,0 +1,976 @@
+'use strict';
+const $ = id=>document.getElementById(id);
+const iconPaths = {
+  rocket:'<path d="M7 14c1-5 5-9 12-10 0 7-5 12-10 13l-2-3Zm4-5H6l-3 5h4m8-1v5l-5 3v-4M7 17l-3 3"/><circle cx="14.5" cy="8.5" r="1.6"/>',
+  tool:'<path d="m14 7 3 3 4-4a6 6 0 0 1-7 8l-7 7-4-4 7-7a6 6 0 0 1 8-7Z"/>',
+  shop:'<path d="M4 10h16v10H4zM3 10l2-6h14l2 6M9 10V4m6 0v6M9 20v-6h6v6"/>',
+  map:'<path d="m3 6 6-3 6 3 6-3v15l-6 3-6-3-6 3ZM9 3v15m6-12v15"/>',
+  flag:'<path d="M5 22V3h14l-2 5 2 5H5"/>',
+  box:'<path d="m3 7 9-4 9 4v10l-9 4-9-4ZM3 7l9 4 9-4m-9 4v10m-5-16 9 4"/>',
+  gauge:'<path d="M3 18a9 9 0 1 1 18 0ZM12 14l4-5"/><circle cx="12" cy="14" r="1.3"/>',
+  plus:'<path d="M12 5v14M5 12h14"/>',minus:'<path d="M5 12h14"/>',
+  arrow:'<path d="M5 12h14m-5-5 5 5-5 5"/>',
+  center:'<path d="M3 8V3h5m8 0h5v5m0 8v5h-5m-8 0H3v-5"/><circle cx="12" cy="12" r="2"/>',
+  undo:'<path d="M9 6l-5 5 5 5m-5-5h10a5 5 0 0 1 5 5v2"/>',
+  clear:'<path d="m5 7 6-4 8 8-8 9H8l-5-5 6-7m0 0 7 7m-5 5h10"/>',
+  help:'<circle cx="12" cy="12" r="9"/><path d="M9 9a3 3 0 1 1 4 3c-1 .4-1 1-1 2m0 2v.1"/>',
+  sound:'<path d="M3 9h4l5-4v14l-5-4H3Zm13 0c2 2 2 4 0 6m3-9c4 3 4 9 0 12"/>',
+  mute:'<path d="M3 9h4l5-4v14l-5-4H3Zm13 1 5 5m0-5-5 5"/>',
+  pause:'<path d="M9 5v14m6-14v14"/>',
+  play:'<path d="m8 5 11 7-11 7Z"/>',
+  close:'<path d="m6 6 12 12M18 6 6 18"/>',
+  bolt:'<path d="m13 2-8 12h6l-1 8 9-12h-7z"/>',
+  drop:'<path d="M12 3c-3 4-6 7-6 12a6 6 0 1 0 12 0c0-5-3-8-6-12Z"/>',
+  mass:'<path d="M7 8h10l4 12H3Zm2 0V6a3 3 0 1 1 6 0v2"/>',
+  target:'<circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="3"/><path d="M12 2v3m0 14v3M2 12h3m14 0h3"/>',
+  wind:'<path d="M3 8h12c4 0 4-5 1-5M3 12h16c4 0 4 5 1 5M3 16h8c3 0 3 5 0 5"/>',
+};
+const icon=name=>'<svg class="icon" aria-hidden="true" viewBox="0 0 24 24">'+iconPaths[name]+'</svg>';
+document.querySelectorAll('[data-icon]').forEach(node=>node.innerHTML=icon(node.dataset.icon));
+const key='vpered-raketa-demo-v3';
+for(const [name,source] of Object.entries(artworkFiles)) {
+  document.documentElement.style.setProperty('--asset-'+name,'url("'+source+'")');
+}
+const starter=['N01','C01','F01','E01'];
+const initial=()=>({money:DEMO.money,record:0,levels:Object.fromEntries(catalog.filter(p=>!p.price).map(p=>[p.id,1])),
+  core:starter.map((id,i)=>({id,key:'starter-'+i,sides:[null,null]})),sound:true,missions:[],tutorial:true,tuned:{}});
+let canSave=true;
+const allParts=core=>core.flatMap(piece=>[piece,...(piece.sparks??[]),...piece.sides.filter(Boolean)]);
+function load() {
+  try {
+    const current=localStorage.getItem(key);
+    const data=JSON.parse(current??localStorage.getItem('vpered-raketa-demo-v2'));
+    if(!data||!Array.isArray(data.core)||!data.levels||!Number.isFinite(data.money)||!Number.isFinite(data.record)) return initial();
+    const core=data.core.map(piece=>({...piece,sides:[sideInstance(piece,0)??null,sideInstance(piece,1)??null],
+      sparks:piece.id==='E01'?(piece.sparks??Array.from({length:Math.max(0,Math.min(3,(piece.sparkCount??1)-1))},
+        (_,i)=>({id:'E01',key:piece.key+'-engine-'+(i+1)}))).slice(0,3):[]}));
+    const parts=allParts(core);
+    if(parts.some(part=>!models[part.id]||typeof part.key!=='string')) return initial();
+    const tuned=current?data.tuned??{}:{};
+    if(!current) {
+      // Preserve the appearance and performance of a previously tuned craft.
+      for(const part of parts) {
+        const level=data.levels[part.id];
+        if(level>1) tuned[part.key]={id:part.id,level:Math.min(5,level)};
+      }
+      for(const [id,level] of Object.entries(data.levels)) {
+        if(models[id]&&level>1&&!parts.some(part=>part.id===id)) tuned['legacy-'+id]={id,level:Math.min(5,level)};
+      }
+    }
+    const levels=Object.fromEntries(Object.keys(data.levels).filter(id=>models[id]).map(id=>[id,1]));
+    const restored={...initial(),...data,core,levels,tuned};
+    delete restored.goal;
+    return restored;
+  } catch {canSave=false;}
+  return initial();
+}
+let state=load(), fresh=0, choice=null;
+let history=[], mode='', filter='all', notice='', noticeTimer=0, mapStop=0;
+let dragging=null, placed=null, previewPort=null, fixedPreview=null;
+const clone=data=>JSON.parse(JSON.stringify(data));
+const save=()=>{try{localStorage.setItem(key,JSON.stringify(state));}catch{canSave=false;}};
+const idFor=()=>globalThis.crypto?.randomUUID?.()??Date.now().toString(36)+'-'+(++fresh)+'-'+Math.random().toString(36).slice(2,9);
+const currency='<span class="coin" aria-hidden="true"><span class="coin-spin"><i></i><i></i><b></b></span></span>';
+$('wallet-coin').innerHTML=currency;
+const formatHeight=u=>u>=1?(u.toLocaleString('ru-RU',{maximumFractionDigits:1})+' км'):(Math.round(u*1000)+' м');
+const costFor=(id,level)=>32+(level-1)*11+Math.floor(models[id].price*.18);
+const mountByKey=(core,key)=>{
+  for(let index=0;index<core.length;index++) {
+    const row=core[index];
+    if(row.key===key) return {part:row,index,where:'core'};
+    const side=row.sides.findIndex(part=>part?.key===key);
+    if(side>=0) return {part:row.sides[side],index,where:'side',slot:side};
+    const spark=row.sparks?.findIndex(part=>part.key===key)??-1;
+    if(spark>=0) return {part:row.sparks[spark],index,where:'spark',slot:spark};
+  }
+  return null;
+};
+function partByKey(key) {
+  if(!key) return null;
+  const mounted=mountByKey(state.core,key)?.part;
+  const parked=state.tuned[key];
+  return mounted??(parked?{id:parked.id,key}:null);
+}
+const currentLevel=part=>levelOf(part,state.levels,state.tuned);
+function labelForPart(part) {
+  const name=models[part.id].name, mount=mountByKey(state.core,part.key);
+  if(!mount||part.id!=='E01') return name;
+  const row=state.core[mount.index];
+  return sparkCount(row)>1?name+' №'+(mount.where==='spark'?mount.slot+2:1):name;
+}
+function toast(message) {
+  $('toast').textContent=message;
+  $('toast').classList.add('show');
+  clearTimeout(noticeTimer);
+  noticeTimer=setTimeout(()=>$('toast').classList.remove('show'),2350);
+}
+function report(message) { notice=message; toast(message); renderHint(); }
+let audioCtx;
+function effect(name) {
+  if(!state.sound || document.hidden) return;
+  try {
+    audioCtx??=new AudioContext();
+    audioCtx.resume().catch(()=>{});
+    const t=audioCtx.currentTime;
+    const oscillator=audioCtx.createOscillator(), gain=audioCtx.createGain();
+    let length=.12, frequency=410, finish=150;
+    if(name==='count') {frequency=430;finish=350;}
+    if(name==='launch'){frequency=86;finish=42;length=.65;oscillator.type='triangle';}
+    if(name==='reward'){frequency=685;finish=1050;length=.3;}
+    if(name==='detach'){frequency=220;finish=460;length=.24;}
+    oscillator.frequency.setValueAtTime(frequency,t);
+    oscillator.frequency.exponentialRampToValueAtTime(finish,t+length);
+    gain.gain.setValueAtTime(.0001,t);
+    gain.gain.exponentialRampToValueAtTime(.075,t+.018);
+    gain.gain.exponentialRampToValueAtTime(.0001,t+length);
+    oscillator.connect(gain);gain.connect(audioCtx.destination);
+    oscillator.start();oscillator.stop(t+length+.02);
+  } catch {}
+}
+const partArt = {N03:'sport', C03:'fish', D01:'joint', U01:'module'};
+const partTint = {
+  F02:'hue-rotate(133deg)', F03:'hue-rotate(218deg) saturate(.77)',
+  E02:'hue-rotate(205deg) saturate(1.2)', E03:'hue-rotate(40deg) brightness(1.1)',
+  B02:'hue-rotate(227deg) saturate(.85)',
+};
+function art(id,level=1,flip=false) {
+  const tuned=level>1?tunedArt[id][Math.min(5,level)-2]:null;
+  const asset=tuned??partArt[id]??models[id].kind;
+  const direction=flip?'scaleX(-1)':'none';
+  const filter=tuned?'none':partTint[id]??'none';
+  return '<span class="artwork" style="transform:'+direction+
+    '"><span class="sprite" style="--sprite:var(--asset-'+asset+');filter:'+filter+'"></span></span>';
+}
+const countParts=core=>core.reduce((n,p)=>n+sparkCount(p)+p.sides.filter(Boolean).length,0);
+const verticalJoin=2;
+const sideJoin=4;
+const engineGap=8;
+function sidePosition(p,w,h,side) {
+  return {x:side?p.w/2+sideJoin:-p.w/2-w-sideJoin,y:p.y+(p.h-h)/2};
+}
+function geometry(core) {
+  const total=core.reduce((n,p)=>n+shapes[models[p.id].kind][1],0)+Math.max(0,core.length-1)*verticalJoin;
+  let y=-total/2, stage=0;
+  const pieces=[], axis=[];
+  core.forEach((p,index)=>{
+    const part=models[p.id], [w,h]=shapes[part.kind];
+    const copies=sparkCount(p);
+    const span=copies*w+(copies-1)*engineGap;
+    const main={id:p.id,key:p.key,anchor:p.key,index,side:null,x:-span/2,y,w:span,h,stage};
+    axis.push(main);
+    [p,...(p.sparks??[])].forEach((engine,i)=>pieces.push({...main,w,
+      x:main.x+i*(w+engineGap),key:engine.key,
+      beam:i===0&&copies>1?span-w+12:0,
+    }));
+    p.sides.forEach((instance,side)=>{
+      if(!instance) return;
+      const [sw,sh]=shapes[models[instance.id].kind];
+      pieces.push({id:instance.id,key:instance.key,anchor:p.key,index,side,stage,...sidePosition(main,sw,sh,side),w:sw,h:sh});
+    });
+    if(part.kind==='joint') stage++;
+    y+=h+verticalJoin;
+  });
+  return {pieces,axis,total,width:2*pieces.reduce((bound,p)=>Math.max(bound,-p.x,p.x+p.w),0)};
+}
+const sideHost=kind=>kind==='tank';
+const lowerAllowed={
+  nose:['cabin','tank'],cabin:['cabin','tank'],tank:['tank','engine','joint'],
+  engine:['joint'],joint:['tank','cabin'],
+};
+function adjacency(a,b) { return !a || !b || (lowerAllowed[models[a].kind]?.includes(models[b].kind) ?? false); }
+const coreValid=core=>core.every((p,i)=>adjacency(core[i-1]?.id,p.id));
+function matching(core,id) {
+  if(!id || countParts(core)>=DEMO.limit) return [];
+  const kind=models[id].kind, [w,h]=shapes[kind], {axis}=geometry(core);
+  if(sideKinds.includes(kind)) {
+    return axis.flatMap((p,index)=>{
+      if(!sideHost(models[p.id].kind)) return [];
+      return core[index].sides.flatMap((current,side)=>current?[]:[{index,side,...sidePosition(p,w,h,side),w,h,kind:'side'}]);
+    });
+  }
+  const rows=id==='E01'?axis.flatMap((p,index)=>p.id===id&&sparkCount(core[index])<maxSparksInRow
+    ? [{index,side:null,x:p.x+p.w+engineGap,y:p.y,w,h,kind:'spark'}]:[]):[];
+  return rows.concat(Array.from({length:core.length+1},(_,index)=>{
+    if(!adjacency(core[index-1]?.id,id)||!adjacency(id,core[index]?.id)) return null;
+    const seam=index>0&&index<core.length;
+    return {index,side:null,x:-w/2,y:!core.length?-h/2:seam?axis[index].y:!index?axis[0].y-h-verticalJoin:axis.at(-1).y+axis.at(-1).h+verticalJoin,w,h,kind:seam?'between':'whole'};
+  }).filter(Boolean));
+}
+function pullPart(core,mount) {
+  const {index,where,slot}=mount, row=core[index];
+  if(where==='side') row.sides[slot]=null;
+  else if(where==='spark') row.sparks.splice(slot,1);
+  else if(sparkCount(row)>1) {
+    const [main,...sparks]=row.sparks;
+    core[index]={...main,sides:row.sides,sparks};
+  } else core.splice(index,1);
+}
+function withoutMove() {
+  const core=clone(state.core);
+  const mount=choice?.move&&mountByKey(core,choice.move.key);
+  if(mount) pullPart(core,mount);
+  return core;
+}
+let ports=[];
+function validMounts(core,id) {
+  return matching(core,id).filter(port=>coreValid(mountedCore(core,port,id)));
+}
+function unavailablePart(id) {
+  if(validMounts(state.core,id).length) return '';
+  const kind=models[id].kind;
+  const core=state.core;
+  if(countParts(core)>=DEMO.limit) return 'Лимит деталей';
+  if(kind==='nose'&&core.some(p=>models[p.id].kind==='nose')) return 'Один обтекатель';
+  if(id==='E01'&&core.some(p=>p.id===id&&sparkCount(p)===maxSparksInRow)) return '4 из 4 в ряду';
+  if(allParts(core).some(p=>p.id===id)) return 'Уже стоит';
+  return 'Нет крепления';
+}
+function refreshTray() {
+  const target=$('catalog'), over=target.scrollWidth-target.clientWidth;
+  document.querySelector('[data-action="tray-back"]').disabled=target.scrollLeft<2;
+  document.querySelector('[data-action="tray-next"]').disabled=over-target.scrollLeft<2;
+}
+function renderCatalog() {
+  const target=$('catalog'), left=target.scrollLeft;
+  const assembled=allParts(state.core), mounted=new Set(assembled.map(part=>part.key));
+  const owned=catalog.filter(p=>state.levels[p.id]).map(model=>({model,level:1,key:null}));
+  const stored=Object.entries(state.tuned).filter(([key,part])=>!mounted.has(key)&&models[part.id])
+    .map(([key,part])=>({model:models[part.id],level:part.level,key}));
+  const suggested=state.tutorial&&!choice&&state.core.length&&!assembled.some(p=>p.id==='B01')?'B01':null;
+  target.innerHTML=[...stored,...owned].map(({model:p,level,key})=>{
+    const reason=unavailablePart(p.id);
+    const active=choice?.id===p.id&&!choice.move&&(choice.reserve??null)===key;
+    return '<button class="part-card'+(active?' active':p.id===suggested&&!reason?' suggested':'')+'" data-part="'+p.id+
+      '" '+(key?'data-stored="'+key+'" ':'')+'title="'+(reason||p.description)+'" '+(reason?'disabled aria-label="'+p.name+' · '+reason+'"':'')+'>'+
+      (level>1?'<span class="level">ур. '+level+'</span>':'')+
+      '<span class="mini">'+art(p.id,level)+'</span><b>'+p.name+'</b>'+
+      (reason?'<span class="part-unavailable">'+reason+'</span>':'')+'</button>';
+  }).join('');
+  target.scrollLeft=left;
+  refreshTray();
+}
+const previewKey='mount-preview';
+function putPart(core,port,part) {
+  if(port.kind==='spark') {
+    const row=core[port.index];
+    row.sparks??=[];
+    row.sparks.push({id:part.id,key:part.key});
+  } else if(port.side!=null) core[port.index].sides[port.side]={id:part.id,key:part.key};
+  else core.splice(port.index,0,{...part,sides:part.sides??[null,null],sparks:part.sparks??[]});
+}
+function mountedCore(core,port,id) {
+  const next=clone(core);
+  putPart(next,port,{id,key:previewKey});
+  return next;
+}
+const rectangle=p=>'left:'+p.x+'px;top:'+p.y+'px;width:'+p.w+'px;height:'+p.h+'px';
+const pieceStyle=p=>rectangle(p)+';--engine-beam:'+(p.beam||0)+'px';
+function previewLayout(core,port) {
+  if(!port) return null;
+  const proposed=geometry(mountedCore(core,port,choice.id));
+  const key=previewKey;
+  return {geometry:proposed,key,sprite:proposed.pieces.find(p=>p.key===key)};
+}
+function zonePosition(p) {
+  return 'left:'+(p.x+p.w/2)+'px;top:'+(p.y+p.h/2)+'px;--slot-w:'+p.w+'px;--slot-h:'+p.h+'px';
+}
+function mountLabel(port) {
+  if(!state.core.length) return 'На верстак';
+  if(port.kind==='spark') return 'Рядом с двигателем';
+  if(port.side!=null) return port.side?'Справа от бака':'Слева от бака';
+  if(port.kind==='between') return 'Между деталями';
+  return port.index?'Снизу':'Сверху';
+}
+function renderBuild() {
+  const core=withoutMove(), base=geometry(core), area=$('build-area');
+  ports=choice?validMounts(core,choice.id):[];
+  // A single valid attachment can open its space immediately. At a junction
+  // with several possible targets the position of each hitbox stays fixed.
+  fixedPreview=ports.length===1?previewLayout(core,ports[0]):null;
+  const maxHeight=base.total+(choice&&!sideKinds.includes(models[choice.id].kind)?shapes[models[choice.id].kind][1]*2:0);
+  const targetHeight=fixedPreview?.geometry.total??maxHeight;
+  const plannedWidth=2*ports.reduce((bound,p)=>Math.max(bound,-p.x,p.x+p.w),0);
+  const targetWidth=fixedPreview?.geometry.width??Math.max(base.width,plannedWidth);
+  const scale=clamp(Math.min(1.33,(area.clientHeight-26)/Math.max(targetHeight,210),
+    (area.clientWidth-18)/Math.max(targetWidth,1)),.12,1.33);
+  $('assembly').style.transform='scale('+scale+')';
+  $('assembly').style.setProperty('--min-target',(44/scale)+'px');
+  const current=fixedPreview?.geometry??base;
+  const markup=current.pieces.filter(p=>p.key!==fixedPreview?.key).map(p=>{
+    const isNew=placed===p.key;
+    return '<button class="piece'+(isNew?' placed':'')+'" data-piece="'+p.key+'" data-side="'+(p.side??'')+
+      '" data-engine="'+(p.engine??'')+'" data-build-key="'+p.key+'" aria-label="'+models[p.id].name+'" aria-haspopup="dialog" style="'+pieceStyle(p)+'">'+art(p.id,currentLevel(p),p.side===0)+'</button>';
+  }).join('');
+  $('assembly').innerHTML='<div id="construction-pieces">'+markup+'</div><div id="construction-joiners"></div>'+
+    ports.map((port,index)=>{
+      const sprite=fixedPreview?.sprite;
+      const rect=sprite??(port.kind==='between'?{...port,y:port.y-10,h:20}:port);
+      const classes='drop-zone '+(!sprite&&port.kind==='between'?'seam-zone':'shape-zone');
+      return '<button class="'+classes+'" data-port="'+index+'" aria-label="'+models[choice.id].name+' · '+mountLabel(port)+'" style="'+zonePosition(rect)+'">'+
+        '<span class="drop-shaped">'+((sprite||port.kind!=='between')?art(choice.id,choice.level,port.side===0):'<span class="seam-guide"></span>')+'</span></button>';
+    }).join('')+'<div class="placement-ghost" id="placement-ghost" hidden></div>';
+  placed=null;
+  previewPort=null;
+  updateJoiners(current,fixedPreview?.key);
+}
+function updateJoiners(layout,excluded) {
+  const shells=layout.axis.filter(p=>p.key!==excluded);
+  const links=[];
+  for(let i=1;i<shells.length;i++) {
+    const upper=shells[i-1], lower=shells[i];
+    if(lower.y-upper.y-upper.h>verticalJoin+1) continue;
+    links.push('<i style="'+rectangle({x:-16,y:upper.y+upper.h-2,w:32,h:verticalJoin+4})+'"></i>');
+  }
+  for(const p of layout.pieces) {
+    if(p.side==null||p.key===excluded) continue;
+    links.push('<i style="'+rectangle({x:p.side?p.x-sideJoin-2:p.x+p.w-2,y:p.y+p.h*.49-5,w:sideJoin+4,h:10})+'"></i>');
+  }
+  $('construction-joiners').innerHTML=links.join('');
+}
+function highlightPort(index) {
+  if(previewPort===index || !$('placement-ghost')) return;
+  previewPort=index;
+  const assembly=$('assembly'), ghost=$('placement-ghost');
+  assembly.querySelectorAll('[data-port]').forEach((zone,i)=>zone.classList.toggle('near',i===index));
+  const core=withoutMove();
+  const proposal=index==null?null:fixedPreview??previewLayout(core,ports[index]);
+  if(fixedPreview) return;
+  const layout=proposal?.geometry??geometry(core);
+  for(const p of layout.pieces) {
+    const element=assembly.querySelector('[data-build-key="'+CSS.escape(p.key)+'"]');
+    if(element) {
+      element.style.left=p.x+'px';element.style.top=p.y+'px';
+      element.style.setProperty('--engine-beam',(p.beam||0)+'px');
+    }
+  }
+  updateJoiners(layout,proposal?.key);
+  ghost.hidden=!proposal;
+  if(proposal) {
+    const p=proposal.sprite;
+    ghost.style.cssText=rectangle(p);
+    ghost.innerHTML=art(choice.id,choice.level,p.side===0);
+  }
+}
+const metricConfig=[
+  ['thrust','Тяга','bolt',9,'Насколько сильно ракета разгоняется'],
+  ['fuel','Топливо','drop',37,'Как долго могут работать двигатели'],
+  ['mass','Масса','mass',8,'Тяжёлую ракету сложнее разогнать'],
+  ['stability','Устойчивость','target',1,'Насколько ровно летит ракета'],
+  ['drag','Обтекаемость','wind',1,'Как легко ракета проходит воздух'],
+];
+const metricIcon=mark=>'<span class="metric-icon">'+icon(mark)+'</span>';
+function score(metric,key,scale) {
+  if(!metric.mass) return 0;
+  if(key==='stability') return Math.round(metric.stability*100);
+  if(key==='drag') return Math.round(100*(.32-metric.drag)/.32);
+  return Math.round(100*(1-Math.exp(-metric[key]/scale)));
+}
+function engineHint() {
+  if(!state.core.length) return 'Поставь деталь на верстак.';
+  const group=stageGroups(state.core,state.levels,state.tuned);
+  if(!group.flat().some(p=>p.kind==='tank')) return 'Поставь бак под кабиной.';
+  if(!group.some(parts=>parts.some(p=>p.kind==='tank')&&parts.some(p=>p.kind==='engine'))) return 'Поставь двигатель под баком.';
+  return state.tutorial?'Перетащи «Шмеля» к боку бака или запускай ракету.':'Нажми на деталь, чтобы улучшить её.';
+}
+function renderHint() {
+  $('hint').textContent=notice || (choice ? (ports.length?'Поставь деталь в светящуюся область.':'Здесь пока нет места для этой детали.') : engineHint());
+}
+const missions=[
+  {id:'clouds',name:'К облакам',help:'Долети до облаков.',check:a=>a.sim.u>=DEMO.thresholds[0]},
+  {id:'boost',name:'Турбо!',help:'Включи ускоритель вручную в полёте.',check:a=>a.sim.bonus.some(item=>item.startsWith('Ускорители'))},
+  {id:'stage',name:'Две ступени',help:'Собери две ступени и отдели нижнюю.',check:a=>a.sim.drops.length>0},
+];
+function renderInfo() {
+  $('launch').disabled=!state.core.length;
+  $('coins').textContent=state.money;
+  $('sound').setAttribute('aria-label',state.sound?'Настройки · звук включён':'Настройки · звук выключен');
+  $('sound').classList.toggle('muted',!state.sound);
+  $('undo').disabled=!history.length;
+  $('clear').disabled=!state.core.length;
+  const next=missions.find(m=>!state.missions.includes(m.id));
+  $('mission').innerHTML='<button data-action="missions"><span>Испытания · '+state.missions.length+'/'+missions.length+'</span><b>'+
+    (next?next.name:'Все выполнены')+'</b>'+
+    (next?'<span>'+next.help+'</span>':'')+'</button>';
+}
+function upgradeStats(model,level) {
+  const values={
+    engine:[['thrust','Тяга','bolt'],['flow','Расход','drop']],
+    boost:[['thrust','Тяга','bolt'],['fuel','Топливо','drop']],
+    tank:[['fuel','Топливо','drop']],
+    nose:[['aero','Обтекаемость','wind']],
+    cabin:[['mass','Масса','mass']],
+    fin:[['stability','Устойчивость','target']],
+    joint:[['impulse','Импульс','bolt']],
+    module:[['saving','Экономия','drop']],
+  };
+  const current=partStats(model,level), next=partStats(model,Math.min(level+1,5));
+  const short=(key,value)=>key==='saving'?Math.round(value*100)+'%':value.toLocaleString('ru-RU',{maximumFractionDigits:key==='mass'||key==='impulse'?2:1});
+  return values[model.kind].map(([key,label,mark])=>'<div class="upgrade-value" data-metric="'+mark+'">'+metricIcon(mark)+
+    '<div><span class="metric-label">'+label+'</span><div class="metric-numbers"><b>'+short(key,current[key])+'</b>'+
+    (level<5?'<span class="metric-arrow">→</span><strong>'+short(key,next[key])+'</strong>':'')+'</div></div></div>').join('');
+}
+function inspectPart(targetKey,justImproved=false) {
+  const part=partByKey(targetKey), model=part&&models[part.id];
+  if(!model) return;
+  const id=part.id, level=currentLevel(part), cost=costFor(id,level);
+  const metrics=measure(stageGroups(state.core,state.levels,state.tuned).flat());
+  const bars=metricConfig.map(([key,label,mark,scale,tip])=>{
+    const amount=score(metrics,key,scale);
+    return '<div class="rocket-metric" data-metric="'+mark+'" title="'+tip+'">'+metricIcon(mark)+
+      '<div class="rocket-metric-body"><div class="rocket-metric-label"><span>'+label+'</span><b>'+amount+'</b></div>'+
+      '<div class="rocket-meter" role="meter" aria-label="'+label+'" aria-valuenow="'+amount+'" aria-valuemin="0" aria-valuemax="100">'+
+      '<i style="width:'+amount+'%"></i></div></div></div>';
+  }).join('');
+  const comparison='<div class="upgrade-comparison'+(justImproved?' upgraded-now':'')+(level===5?' maxed':'')+'">'+
+    '<div class="upgrade-display current"><span class="mini">'+art(id,level)+'</span><b>Уровень '+level+'</b></div>'+
+    (level===5?'':'<span class="upgrade-arrow" aria-hidden="true">➜</span><div class="upgrade-display future"><span class="mini">'+art(id,level+1)+'</span>'+
+    '<b>Уровень '+(level+1)+'</b></div>')+'</div>';
+  const short=cost-state.money;
+  const purchase=level===5?'<span class="max-level">Максимальный уровень</span>':
+    '<button class="clay clay-green upgrade-confirm" data-upgrade="'+targetKey+'" '+(short>0?'disabled title="Цена · '+cost+' монет"':'')+'>'+
+    (short>0?'Не хватает '+short:'Улучшить · '+cost)+' '+currency+'</button>';
+  modal(labelForPart(part),comparison+'<div class="upgrade-metrics">'+upgradeStats(model,level)+'</div>'+
+    '<section class="rocket-metrics" aria-labelledby="rocket-metrics-title"><h3 id="rocket-metrics-title">Вся ракета</h3>'+
+    '<div class="rocket-metric-grid">'+bars+'</div></section><div class="upgrade-buy">'+purchase+'</div>','inspect');
+  $('modal').dataset.inspectKey=targetKey;
+  if(justImproved) ($('modal').querySelector('[data-upgrade]:not(:disabled)')??$('modal').querySelector('[data-action="close"]')).focus();
+}
+function missionView() {
+  modal('Испытания','<div class="mission-list">'+missions.map(m=>'<section><span class="clay-icon flag"></span><div><h3>'+m.name+'</h3><p>'+m.help+'</p></div><b>'+
+    (state.missions.includes(m.id)?'Готово':'Впереди')+'</b></section>').join('')+'</div>','missions');
+}
+function render(){renderCatalog();renderBuild();renderInfo();renderHint();}
+function commit(next) {
+  history.push(clone(state.core));
+  if(history.length>30) history.shift();
+  state.core=next;
+  notice='';
+  choice=null;
+  save();
+  effect('click');
+  render();
+}
+function choose(id,move=null,reserve=null) {
+  const reason=!move&&unavailablePart(id);
+  if(reason) {report(reason);return;}
+  const part=partByKey(move?.key??reserve);
+  choice={id,move,reserve,level:part?currentLevel(part):1};
+  notice='';
+  renderCatalog();renderBuild();renderInfo();renderHint();
+}
+function place(port) {
+  if(!port||!choice) return;
+  const next=withoutMove(), {id,move,reserve}=choice;
+  const mount=move&&mountByKey(state.core,move.key);
+  const source=mount?.part??partByKey(reserve);
+  const part=source?(mount?.where==='core'&&sparkCount(source)===1?clone(source):{id,key:source.key}):{id,key:idFor()};
+  putPart(next,port,part);
+  if(!coreValid(next)||countParts(next)>DEMO.limit) return report('Попробуй другую область.');
+  placed=part.key;
+  commit(next);
+}
+function removePart(key) {
+  const next=clone(state.core), mount=mountByKey(next,key);
+  if(!mount) return;
+  pullPart(next,mount);
+  const lowerDetached=!coreValid(next);
+  if(lowerDetached) next.splice(mount.index);
+  commit(next);
+  toast(lowerDetached?'Нижняя часть тоже отцепилась':'Деталь снята');
+}
+function modal(title,html,name) {
+  mode=name;
+  $('modal').dataset.view=name;
+  $('modal').setAttribute('aria-labelledby','modal-title');
+  $('modal-body').innerHTML=name==='result'?html:'<div class="modal-head"><h2 id="modal-title">'+title+'</h2><button class="clay clay-cream" data-action="close" aria-label="Закрыть">'+icon('close')+'</button></div><div class="modal-content">'+html+'</div>';
+  if(!$('modal').open) $('modal').showModal();
+  $('modal').scrollTop=0;
+}
+function shop(restore) {
+  const scrolled=restore?$('modal').scrollTop:0;
+  const group=p=>state.levels[p.id]?'owned':state.record<p.unlock?'locked':'buy';
+  let html='<div class="shop-filters"><div class="shelf-tabs" role="group" aria-label="Полки лавки">'+
+    [['all','Вся лавка'],['buy','Открытые'],['owned','Мои детали']].map(([value,name])=>
+      '<button class="clay '+(filter===value?'clay-green':'clay-cream')+'" data-filter="'+value+'" aria-pressed="'+(filter===value)+'">'+name+'</button>').join('')+
+    '</div><strong class="shop-wallet">'+currency+' '+state.money+'</strong></div>';
+  const list=catalog.filter(p=>filter==='all'||group(p)===filter);
+  if(!list.length) html+='<p class="shelf-empty">На этой полке пока пусто. Новые детали откроются после полётов.</p>';
+  else html+='<div class="shop-shelf">'+[...list].sort((a,b)=>['buy','locked','owned'].indexOf(group(a))-['buy','locked','owned'].indexOf(group(b))).map(p=>{
+    const owned=state.levels[p.id], locked=state.record<p.unlock, short=state.money<p.price;
+    const unlockIndex=DEMO.thresholds.indexOf(p.unlock)+1;
+    const label=owned?'К детали':locked?'Рубеж · '+DEMO.zones[unlockIndex]:short?'Не хватает '+(p.price-state.money)+' '+currency:'Взять за '+p.price+' '+currency;
+    const attribute=owned?'data-show-part="'+p.id+'"':locked?'data-show-stop="'+unlockIndex+'"':'data-buy="'+p.id+'"';
+    const unavailable=!owned&&!locked&&short?' disabled title="Цена · '+p.price+' монет"':'';
+    return '<article class="shop-card '+group(p)+'"><div class="shelf-art"><span class="mini">'+art(p.id,owned||1)+'</span></div>'+
+      '<h3>'+p.name+'</h3><p>'+p.description+'</p>'+
+      '<button class="clay '+(owned?'clay-cream':locked?'clay-lilac':'clay-green')+'" '+attribute+unavailable+'>'+label+'</button></article>';
+  }).join('')+'</div>';
+  modal('<span class="clay-icon basket"></span> Лавка деталей',html,'shop');
+  $('modal').scrollTop=scrolled;
+}
+const destinations=[
+  ['earth',10,72,'Земля','Отсюда стартует каждая ракета.'],
+  ['softcloud',25,39,'Облака','Здесь открываются первые детали для новых полётов.'],
+  ['rings',43,62,'Стратосфера','За этим рубежом можно взять разделитель и собрать две ступени.'],
+  ['nebula',59,30,'Космос','Долетишь сюда — откроются самые мощные детали демо.'],
+  ['moon',77,57,'Луна','Последний рубеж этого демо. Попробуй побить свой рекорд.'],
+  ['ice',91,25,'Льдиния','Далёкая ледяная планета за пределами этого демо.'],
+];
+const distances=[0,...DEMO.thresholds,Infinity];
+function stopReached(index) {return state.record>=distances[index];}
+function mapView() {
+  const segments=['C165 302 173 164 250 164','S365 260 430 260','S527 126 590 126','S703 239 770 239','S862 105 910 105'];
+  const reached=DEMO.thresholds.filter(value=>value<=state.record).length;
+  const path='M100 302 '+segments.join(' ');
+  const completed='M100 302 '+segments.slice(0,reached).join(' ');
+  const route='<svg class="route-lines" preserveAspectRatio="none" viewBox="0 0 1000 420" aria-hidden="true"><path class="route-base" d="'+path+
+    '"/><path class="route-complete" d="'+completed+'"/><path class="route-dots" d="'+path+'"/></svg>';
+  const stops=destinations.map(([asset,x,y,name],i)=>
+    '<button class="destination '+(stopReached(i)?'reached':'ahead')+'" data-stop="'+i+'" style="--x:'+x+'%;--y:'+y+'%" aria-pressed="'+(i===mapStop)+'">'+
+    '<span class="planet" style="--planet:var(--asset-'+asset+')"></span>'+(i===reached?'<span class="rider" aria-hidden="true"></span>':'')+'<b>'+name+'</b></button>').join('');
+  modal('<span class="clay-icon map"></span> Карта полётов','<div class="journey"><p class="map-record">Рекорд <b>'+formatHeight(state.record)+'</b></p>'+route+stops+
+    '</div><section id="stop-detail" class="stop-detail" aria-live="polite"></section>','map');
+  selectStop(mapStop);
+}
+function selectStop(index) {
+  const stop=destinations[index];
+  if(!stop) return;
+  mapStop=index;
+  $('modal').querySelectorAll('[data-stop]').forEach(button=>button.setAttribute('aria-pressed',String(Number(button.dataset.stop)===index)));
+  const target=$('stop-detail');
+  if(!target) return;
+  const status=index===0?'Старт':index===destinations.length-1?'Дальняя цель':(stopReached(index)?'Достигнуто · ':'Высота · ')+formatHeight(distances[index]);
+  target.innerHTML='<span class="clay-icon flag"></span><div><h3>'+stop[3]+'</h3><p>'+stop[4]+'</p></div><b>'+status+'</b>';
+}
+function help() {
+  modal('Как играть','<ul><li>Перетащи деталь из лотка в светящуюся область. Рядом с «Искрой» можно поставить ещё три таких двигателя.</li><li>Нажми на деталь ракеты, чтобы улучшить её. Чтобы снять деталь, оттащи её в сторону и отпусти.</li><li>Нажми «На старт!». На ручное включение ускорителей есть пять секунд.</li><li>За полёт получишь монеты. Потрать их на детали и улучшения.</li></ul><button class="secondary" data-action="tutorial">Включить подсказки</button>','help');
+}
+function settings() {
+  modal('Настройки','<p>'+(canSave?'Прогресс сохраняется в этом браузере.':'В этом окне сохранение недоступно.')+'</p><div class="modal-actions"><button class="secondary" data-action="toggle-sound">Эффекты: '+(state.sound?'включены':'выключены')+'</button><button class="secondary" data-action="reset">Начать заново</button></div>','settings');
+}
+function closeModal() {
+  if(mode==='result') return returnHome();
+  const dialog=$('modal'), restorePart=mode==='inspect'?dialog.dataset.inspectKey:null;
+  dialog.close();
+  mode='';
+  if(restorePart) $('assembly').querySelector('[data-build-key="'+CSS.escape(restorePart)+'"]')?.focus();
+}
+function launch() {
+  if(!state.core.length||attempt) return;
+  const core=clone(state.core);
+  const levels=clone(state.levels), tuned=clone(state.tuned);
+  const sim=makeFlight(core,levels,tuned);
+  attempt={core,levels,tuned,sim,visuals:new FlightVisuals(),motor:startMotor(),elapsed:-DEMO.countdown,accumulator:0,stamp:null,paused:false,count:DEMO.countdown+1,
+    falling:0,old:state.record,zone:0,wide:false};
+  if($('modal').open) $('modal').close();
+  mode='';$('flight').hidden=false;
+  $('flight').dataset.paused='false';
+  $('app').hidden=true;
+  $('flight-message').textContent='';
+  $('flight-message').dataset.message='';
+  $('actions').innerHTML='';
+  $('flight-camera').textContent='Общий план';
+  $('flight-camera').setAttribute('aria-pressed','false');
+  $('pause').setAttribute('aria-label','Пауза');
+  $('pause').innerHTML=icon('pause');
+  paintFlight();
+  requestAnimationFrame(frame);
+}
+let attempt=null;
+function startMotor() {
+  if(!state.sound || !window.AudioContext) return null;
+  try {
+    audioCtx??=new AudioContext();
+    audioCtx.resume().catch(()=>{});
+    const buffer=audioCtx.createBuffer(1,audioCtx.sampleRate*2,audioCtx.sampleRate);
+    const signal=buffer.getChannelData(0);
+    let colored=0;
+    for(let i=0;i<signal.length;i++) {
+      const white=Math.random()*2-1;
+      colored=.91*colored+white*.09;
+      signal[i]=colored*.85+white*.15;
+    }
+    const source=audioCtx.createBufferSource(), tone=audioCtx.createBiquadFilter(), volume=audioCtx.createGain();
+    source.buffer=buffer;source.loop=true;
+    tone.type='lowpass';tone.frequency.value=270;
+    volume.gain.value=0;
+    source.connect(tone);tone.connect(volume);volume.connect(audioCtx.destination);
+    source.start();
+    return {source,tone,volume};
+  } catch {return null;}
+}
+function updateMotor(a) {
+  if(!a.motor) return;
+  const {sim,motor}=a, now=audioCtx.currentTime;
+  const active=!document.hidden&&!a.paused&&!sim.done;
+  const engines=active?Array.from(sim.flare.values()).reduce((value,p)=>value+p,0):0;
+  motor.volume.gain.setTargetAtTime(engines?Math.min(.52,.25+.085*engines):0,now,engines?.08:.13);
+  motor.tone.frequency.setTargetAtTime(270+Math.min(220,sim.v*46+engines*28),now,.12);
+}
+function stopMotor(a) {
+  if(!a?.motor) return;
+  const motor=a.motor, now=audioCtx.currentTime;
+  a.motor=null;
+  motor.volume.gain.setTargetAtTime(0,now,.095);
+  motor.source.stop(now+.44);
+  motor.source.onended=()=>{motor.source.disconnect();motor.tone.disconnect();motor.volume.disconnect();};
+}
+function createFlightRocket(a) {
+  const {pieces,total,width}=geometry(a.core);
+  $('f-rocket').innerHTML=pieces.map(p=>'<div class="piece" style="'+pieceStyle(p)+'">'+
+    art(p.id,levelOf(p,a.levels,a.tuned),p.side===0)+(models[p.id].kind==='tank'?'<span hidden class="empty-tank" aria-label="Бак пуст">∅</span>':'')+'</div>').join('');
+  return {total,width,pieces:pieces.map((p,i)=>({...p,element:$('f-rocket').children[i]}))};
+}
+function paintFlight(dt=0) {
+  const {sim,elapsed,falling}=attempt;
+  const rocket=attempt.rocket??=createFlightRocket(attempt);
+  const view=attempt.visuals.render(attempt,rocket,dt);
+  $('f-rocket').style.transform='translate3d('+view.x+'px,'+view.y+'px,0) rotate('+view.angle+'rad) scale('+view.zoom+')';
+  const liveParts=new Map(sim.groups.flat().map(part=>[part.key,part]));
+  for(const part of rocket.pieces) {
+    const dropped=sim.drops.find(d=>part.stage>d.next&&part.stage<=d.stage);
+    const since=dropped?sim.t-dropped.time:0;
+    part.element.hidden=!liveParts.has(part.key)&&(!dropped||since>2);
+    if(part.element.hidden) continue;
+    if(since) {
+      part.element.style.transform='translate('+since*34+'px,'+(since*68+since*since*64)+'px) rotate('+since*23+'deg)';
+      part.element.style.opacity=String(1-since/2);
+    }
+    const empty=part.element.querySelector('.empty-tank');
+    if(empty) empty.hidden=(liveParts.get(part.key)?.fuel??0)>.001;
+  }
+  const speed=sim.v*DEMO.timeScale;
+  $('flight-speed').textContent=falling&&!sim.failed?'↓':Math.round(speed*1000).toLocaleString('ru-RU')+' м/с';
+  $('speed-needle').style.setProperty('--needle',(-114+228*clamp(speed/4.6,0,1))+'deg');
+  const level=DEMO.thresholds.filter(n=>sim.u>=n).length;
+  $('flight-zone').textContent=elapsed<0?'Космодром':falling&&!sim.failed?'Спуск':DEMO.zones[level];
+  $('altitude').textContent=formatHeight(sim.u*(1-view.descent));
+  $('altitude-planet').style.setProperty('--hud-planet','var(--asset-'+destinations[level][0]+')');
+  const next=DEMO.thresholds[level];
+  const floor=DEMO.thresholds[level-1]??0;
+  $('route-label').textContent=next?DEMO.zones[level+1]:'Цель достигнута';
+  $('route-planet').style.setProperty('--hud-planet','var(--asset-'+destinations[next?level+1:level][0]+')');
+  $('route-progress').style.width=(next?clamp((sim.u-floor)/(next-floor),0,1)*100:100)+'%';
+  const fuel=sim.initialFuel?Math.round(sum(sim.groups.flat(),'fuel')/sim.initialFuel*100):0;
+  $('fuel').style.height=fuel+'%';$('fuel').classList.toggle('low',fuel<25);
+  $('fuel-number').textContent=fuel+'%';
+  $('countdown').textContent=attempt.paused?'Пауза':elapsed<0?Math.ceil(-elapsed):elapsed<.5?'Старт!':'';
+  if(level>attempt.zone) {
+    attempt.zone=level;
+    attempt.message=DEMO.zones[level]+'!';
+    attempt.flashZone=destinations[level][0];
+    if(!motionPreference.matches) $('altitude-planet').animate(
+      [{transform:'scale(.72) rotate(-13deg)'},{transform:'scale(1.13) rotate(4deg)',offset:.67},{transform:'scale(1)'}],
+      {duration:480,easing:'ease-out'},
+    );
+    attempt.messageUntil=elapsed+1.7;
+  }
+  const message=falling?(sim.failed?'Добавим тяги?':falling>descentSeconds-.42?'Посадка!':'На парашюте'):elapsed<attempt.messageUntil?attempt.message:'';
+  const landmark=message&&!falling?attempt.flashZone:null;
+  const banner=$('flight-message');
+  if(banner.dataset.message!==message) {
+    banner.dataset.message=message;
+    banner.classList.toggle('landmark-flash',Boolean(landmark));
+    banner.innerHTML=(landmark?'<span class="banner-planet" aria-hidden="true" style="--hud-planet:var(--asset-'+landmark+')"></span>':'')+message;
+  }
+  const actions=(sim.pending?'detach':'')+(sim.boost?.wait>0?'boost':'');
+  if(actions!==attempt.actions) {
+    attempt.actions=actions;
+    $('actions').innerHTML=(actions.includes('detach')?'<button class="primary clay clay-coral" data-flight="detach">Отделить ступень</button>':'')+
+      (actions.includes('boost')?'<button class="primary clay clay-coral boost-window" data-flight="boost" aria-label="Включить ускорители"><span>Включить ускорители</span><b class="boost-count" aria-hidden="true">5 с</b></button>':'');
+  }
+  if(sim.boost?.wait>0) {
+    const control=$('actions').querySelector('[data-flight="boost"]');
+    const remaining=sim.boost.wait/DEMO.timeScale;
+    control.style.setProperty('--boost-left',(remaining/DEMO.boostSeconds*100)+'%');
+    const count=Math.ceil(remaining-1e-8)+' с';
+    const badge=control.querySelector('.boost-count');
+    if(badge.textContent!==count) badge.textContent=count;
+  }
+}
+function frame(timestamp) {
+  if(!attempt) return;
+  const a=attempt, dt=a.stamp==null?0:Math.min(.075,(timestamp-a.stamp)/1000);
+  a.stamp=timestamp;
+  if(!a.paused && !document.hidden) {
+    a.elapsed+=dt;
+    const count=Math.ceil(-a.elapsed);
+    if(count!==a.count&&count>=0) {a.count=count;effect(count?'count':'launch');}
+    const flightTime=clamp(a.elapsed,0,dt);
+    if(flightTime<dt) tickBoost(a.sim,(dt-flightTime)*DEMO.timeScale);
+    if(flightTime>0&&!a.sim.done) {
+      a.accumulator+=flightTime*DEMO.timeScale;
+      while(a.accumulator>=DEMO.dt&&!a.sim.done) {stepFlight(a.sim);a.accumulator-=DEMO.dt;}
+    } else if(a.sim.done) a.falling+=dt;
+    if(a.falling>(a.sim.failed?1.3:descentSeconds)) {results();return;}
+    paintFlight(dt);
+  }
+  updateMotor(a);
+  requestAnimationFrame(frame);
+}
+function pause() {
+  if(!attempt||mode==='result') return;
+  attempt.paused=!attempt.paused;
+  $('flight').dataset.paused=String(attempt.paused);
+  $('pause').innerHTML=icon(attempt.paused?'play':'pause');
+  $('pause').setAttribute('aria-label',attempt.paused?'Продолжить':'Пауза');
+  updateMotor(attempt);
+  paintFlight();
+}
+function routeRecap(record) {
+  const route=destinations.slice(0,5);
+  const rank=DEMO.thresholds.filter(n=>n<=record).length;
+  const next=DEMO.thresholds[rank], from=DEMO.thresholds[rank-1]??0;
+  const position=(rank+(next?clamp((record-from)/(next-from),0,1):0))/4;
+  const prize=next&&catalog.find(p=>p.unlock===next&&!state.levels[p.id]);
+  const waypoints=route.map(([asset,,,name],i)=>'<span class="recap-stop '+(i<=rank?'found':i===rank+1?'up-next':'')+
+    '" title="'+name+'" role="img" aria-label="'+name+(i<=rank?' · достигнуто':'')+'" style="--recap-planet:var(--asset-'+asset+')"></span>').join('');
+  return '<div class="recap-route" style="--recap-fill:'+position*100+'%"><div class="recap-track"><i></i></div><div class="recap-stops">'+waypoints+
+    '</div></div><div class="recap-goal">'+(next?'<span>'+route[rank+1][3]+'</span><b>Ещё '+formatHeight(next-record)+'</b>':'<b>Маршрут пройден!</b>')+
+    (prize?'<span class="recap-prize" title="Откроется '+route[rank+1][3]+' · '+prize.name+'"><span class="mini">'+art(prize.id,1)+'</span>'+prize.name+'</span>':'')+'</div>';
+}
+function results() {
+  const a=attempt, {sim,old}=a, previous=state.record;
+  stopMotor(a);
+  const earned=reward(sim.u,old);
+  const completed=missions.filter(m=>!state.missions.includes(m.id)&&m.check(a));
+  state.missions.push(...completed.map(m=>m.id));
+  state.money+=earned.coins;
+  state.record=Math.max(state.record,sim.u);
+  if(!sim.failed) state.tutorial=false;
+  save();effect('reward');
+  $('actions').innerHTML='';
+  const opened=catalog.filter(p=>p.unlock>previous&&p.unlock<=state.record&&!state.levels[p.id]);
+  const record=sim.u>old&&!sim.failed;
+  const title=sim.failed?'Ещё попытка!':record?'Новый рекорд!':'Хороший полёт!';
+  const confetti=record?'<div class="recap-confetti" aria-hidden="true">'+Array.from({length:13},(_,i)=>'<i style="--piece:'+i+';left:'+(7+i*16%87)+'%;top:'+(20+i*11%69)+'%"></i>').join('')+'</div>':'';
+  const present=opened.length?'<div class="recap-unlocks"><b>Открыто</b><div class="recap-parts">'+opened.slice(0,3).map(p=>
+    '<span class="mini" title="'+p.name+'" aria-label="'+p.name+'">'+art(p.id,1)+'</span>').join('')+
+    (opened.length>3?'<span>+'+(opened.length-3)+'</span>':'')+'</div></div>':'';
+  const delta=record&&old>0?'<span class="recap-delta">↑ '+formatHeight(sim.u-old)+'</span>':'';
+  const summary='<section class="recap '+(record?'record-recap':'ordinary-recap')+'"><div class="recap-sky">'+confetti+
+    '<h2 id="modal-title">'+title+'</h2><div class="recap-award" aria-hidden="true"></div></div>'+
+    '<div class="recap-score"><div><span>Высота</span><strong>'+formatHeight(sim.u)+'</strong>'+delta+'</div><div><span>Награда</span><strong>+'+earned.coins+' '+currency+'</strong></div></div>'+
+    '<div class="recap-journey">'+routeRecap(state.record)+'</div>'+present+
+    '<button class="primary clay clay-coral recap-return" data-action="return">В мастерскую</button></section>';
+  modal(title,summary,'result');
+}
+function returnHome() {
+  if($('modal').open) $('modal').close();
+  stopMotor(attempt);
+  attempt=null;mode='';notice='';
+  $('flight').hidden=true;$('app').hidden=false;
+  render();
+}
+document.addEventListener('click',event=>{
+  if(suppressClick) return;
+  const button=event.target.closest('button');
+  if(!button||button.disabled) return;
+  if(event.isTrusted&&event.pointerType==='touch'&&lastTouchTap?.button===button) {
+    if(lastTouchTap.sent) return;
+    lastTouchTap.received=true;
+  }
+  const {action,part,stored,piece,port,upgrade,buy,flight,stop,showStop,showPart,filter:nextFilter}=button.dataset;
+  if(stop!=null) {selectStop(Number(stop));return;}
+  if(showStop!=null) {mapStop=Number(showStop);mapView();return;}
+  if(showPart) {
+    closeModal();choose(showPart);
+    $('catalog').querySelector('[data-part="'+showPart+'"]')?.scrollIntoView({block:'nearest',inline:'nearest'});
+    return;
+  }
+  if(nextFilter) {filter=nextFilter;shop(false);return;}
+  if(part) {choose(part,null,stored);if(event.detail===0) $('assembly').querySelector('[data-port]')?.focus();return;}
+  if(piece) {
+    if(choice) {choice=null;notice='';render();}
+    inspectPart(piece);
+    return;
+  }
+  if(port!=null) {place(ports[Number(port)]);if(event.detail===0) $('catalog').querySelector('button:not(:disabled)')?.focus();return;}
+  if(upgrade) {
+    const target=partByKey(upgrade);
+    if(!target) return;
+    const level=currentLevel(target), cost=costFor(target.id,level);
+    if(level<5&&state.money>=cost) {
+      state.money-=cost;state.tuned[target.key]={id:target.id,level:level+1};
+      save();render();effect('reward');inspectPart(target.key,true);
+    }
+    return;
+  }
+  if(buy) {
+    const p=models[buy];
+    if(!state.levels[buy]&&state.money>=p.price&&state.record>=p.unlock) {
+      state.money-=p.price;state.levels[buy]=1;save();renderCatalog();renderInfo();shop(true);effect('reward');toast(p.name+' теперь в лотке');
+    }
+    return;
+  }
+  if(flight&&attempt&&!attempt.paused) {
+    if(activate(attempt.sim,flight)) {
+      attempt.flashZone=null;attempt.message=attempt.sim.bonus.at(-1);attempt.messageUntil=attempt.elapsed+2;effect('detach');
+    }
+    return;
+  }
+  switch(action) {
+    case 'home': closeModal(); break;
+    case 'shop':filter='all';shop();break;
+    case 'map':mapStop=DEMO.thresholds.filter(value=>value<=state.record).length;mapView();break;
+    case 'missions':missionView();break;
+    case 'tray-back':case 'tray-next':$('catalog').scrollBy({left:(action==='tray-next'?1:-1)*220,behavior:'smooth'});break;
+    case 'sound':settings();break;
+    case 'toggle-sound':state.sound=!state.sound;save();renderInfo();settings();effect('click');break;
+    case 'help':help();break;
+    case 'tutorial':state.tutorial=true;save();closeModal();renderHint();break;
+    case 'close':closeModal();break;
+    case 'reset':if(confirm('Начать демо заново? Сборка, покупки и рекорд будут сброшены.')) {
+      state=initial();choice=null;history=[];notice='';save();closeModal();render();
+    } break;
+    case 'clear':if(confirm('Освободить весь верстак?')) commit([]);break;
+    case 'undo':if(history.length){state.core=history.pop();choice=null;notice='';save();render();}break;
+    case 'launch':launch();break;
+    case 'pause':pause();break;
+    case 'flight-camera':if(attempt&&mode!=='result') {
+      attempt.wide=!attempt.wide;
+      button.setAttribute('aria-pressed',String(attempt.wide));
+      button.textContent=attempt.wide?'Крупный план':'Общий план';
+      paintFlight();
+    } break;
+    case 'return':returnHome();break;
+  }
+});
+$('modal').addEventListener('cancel',event=>{event.preventDefault();closeModal();});
+document.addEventListener('keydown',event=>{
+  if($('modal').open||event.defaultPrevented) return;
+  const piece=event.target.closest('[data-piece]');
+  if(event.key==='Delete'&&piece&&!attempt&&!dragging) {
+    event.preventDefault();
+    removePart(piece.dataset.piece);
+    $('undo').focus();
+    return;
+  }
+  if(event.key!=='Escape') return;
+  if(attempt) pause();
+  else if(dragging?.carrier) finishPointer({pointerId:dragging.pointer},true);
+  else if(choice) {choice=null;notice='';render();}
+});
+function hitRegion(x,y) {
+  const nodes=[...$('assembly').querySelectorAll('[data-port]')];
+  let nearest=null;
+  for(const node of nodes) {
+    const rect=node.getBoundingClientRect();
+    const cx=(rect.left+rect.right)/2, cy=(rect.top+rect.bottom)/2;
+    const dx=Math.abs(x-cx),dy=Math.abs(y-cy);
+    const halfWidth=rect.width/2+7,halfHeight=rect.height/2+7;
+    if(dx>halfWidth||dy>halfHeight) continue;
+    const distance=Math.hypot(dx/halfWidth,dy/halfHeight);
+    const index=Number(node.dataset.port);
+    if(!nearest||distance<nearest.distance) nearest={index,distance};
+  }
+  return nearest?.index??null;
+}
+let suppressClick=false, touchTap=null, lastTouchTap=null;
+function dragArt(x,y) {
+  if(!dragging.carrier) return;
+  dragging.carrier.style.transform='translate('+x+'px,'+y+'px) translate(-50%,-50%)';
+}
+function outsideAssembly(drag,x,y) {
+  if(!drag.bounds) return false;
+  const {left,right,top,bottom}=drag.bounds;
+  const margin=28;
+  return x<left-margin||x>right+margin||y<top-margin||y>bottom+margin;
+}
+document.addEventListener('pointerdown',event=>{
+  if(event.pointerType==='touch'&&event.isPrimary) {
+    const button=event.target.closest('button');
+    touchTap=button?{button,pointer:event.pointerId,x:event.clientX,y:event.clientY}:null;
+  }
+  const source=event.target.closest('[data-part],[data-piece]');
+  if(!source || source.disabled || event.button!==0 || !event.isPrimary || attempt) return;
+  const {part,piece,stored}=source.dataset;
+  const mounted=partByKey(piece), saved=partByKey(stored);
+  const id=part??mounted?.id;
+  if(!id) return;
+  dragging={pointer:event.pointerId,x:event.clientX,y:event.clientY,id,level:mounted||saved?currentLevel(mounted??saved):1,
+    move:mounted?{key:mounted.key}:null,reserve:stored,carrier:null,origin:mounted?source.getBoundingClientRect():null};
+});
+document.addEventListener('pointermove',event=>{
+  if(dragging?.pointer!==event.pointerId) return;
+  const {clientX:x,clientY:y}=event;
+  if(!dragging.carrier) {
+    if(Math.hypot(x-dragging.x,y-dragging.y)<7) return;
+    $('app').setPointerCapture(event.pointerId);
+    choose(dragging.id,dragging.move,dragging.reserve);
+    const [w,h]=shapes[models[dragging.id].kind];
+    const badge=document.createElement('span');
+    badge.className='drag-carrier';badge.style.width=w*.77+'px';badge.style.height=h*.77+'px';
+    badge.innerHTML=art(dragging.id,dragging.level);
+    if(dragging.move) {
+      const bounds={left:dragging.origin.left,right:dragging.origin.right,top:dragging.origin.top,bottom:dragging.origin.bottom};
+      for(const node of $('assembly').querySelectorAll('[data-piece],[data-port]')) {
+        const rect=node.getBoundingClientRect();
+        bounds.left=Math.min(bounds.left,rect.left);bounds.right=Math.max(bounds.right,rect.right);
+        bounds.top=Math.min(bounds.top,rect.top);bounds.bottom=Math.max(bounds.bottom,rect.bottom);
+      }
+      dragging.bounds=bounds;
+      badge.insertAdjacentHTML('beforeend','<span class="detach-hint" aria-hidden="true">Отпусти, чтобы снять</span>');
+    }
+    document.body.append(badge);
+    dragging.carrier=badge;
+  }
+  dragArt(x,y);
+  const target=hitRegion(x,y);
+  dragging.carrier.classList.toggle('snapping',target!=null);
+  dragging.carrier.classList.toggle('detaching',target==null&&outsideAssembly(dragging,x,y));
+  highlightPort(target);
+  event.preventDefault();
+},{passive:false});
+function finishPointer(event,cancelled) {
+  if(dragging?.pointer!==event.pointerId) return;
+  const drag=dragging, {carrier}=drag;
+  dragging=null;
+  if(!carrier) return;
+  carrier.remove();
+  suppressClick=true;
+  setTimeout(()=>{suppressClick=false;},0);
+  const target=cancelled?null:hitRegion(event.clientX,event.clientY);
+  if(target!=null) place(ports[target]);
+  else if(!cancelled&&outsideAssembly(drag,event.clientX,event.clientY)) removePart(drag.move.key);
+  else {
+    choice=null;render();
+    if(!cancelled&&!drag.move) report('Отпусти деталь над светящейся областью.');
+  }
+}
+document.addEventListener('pointerup',event=>{
+  const wasDrag=Boolean(dragging?.carrier);
+  finishPointer(event,false);
+  const tap=touchTap;
+  if(tap?.pointer!==event.pointerId) return;
+  touchTap=null;
+  if(wasDrag||Math.hypot(event.clientX-tap.x,event.clientY-tap.y)>8||event.target.closest('button')!==tap.button) return;
+  // Some touch browsers suppress a native click immediately after a captured drag.
+  lastTouchTap=tap;
+  setTimeout(()=>{
+    if(lastTouchTap!==tap||tap.received||!tap.button.isConnected) return;
+    tap.sent=true;
+    tap.button.click();
+  },65);
+});
+document.addEventListener('pointercancel',event=>{
+  if(touchTap?.pointer===event.pointerId) touchTap=null;
+  finishPointer(event,true);
+});
+$('app').addEventListener('lostpointercapture',event=>finishPointer(event,true));
+$('assembly').addEventListener('pointerover',event=>{
+  if(dragging?.carrier) return;
+  const zone=event.target.closest('[data-port]');
+  highlightPort(zone?Number(zone.dataset.port):null);
+});
+$('assembly').addEventListener('focusin',event=>{
+  const zone=event.target.closest('[data-port]');
+  highlightPort(zone?Number(zone.dataset.port):null);
+});
+$('build-area').addEventListener('pointerleave',()=>{if(!dragging?.carrier) highlightPort(null);});
+new ResizeObserver(()=>{if(!attempt&&!dragging?.carrier) renderBuild();}).observe($('build-area'));
+new ResizeObserver(refreshTray).observe($('catalog'));
+$('catalog').addEventListener('scroll',refreshTray,{passive:true});
+document.addEventListener('visibilitychange',()=>{if(attempt) updateMotor(attempt);});
+save();
+render();

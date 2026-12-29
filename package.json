@@ -1,0 +1,17 @@
+{
+  "name": "vpered-raketa",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "dev": "python3 -m http.server --bind 127.0.0.1 --directory src 4179",
+    "build": "python3 scripts/bundle.py",
+    "test": "node --test tests/physics.test.js",
+    "test:browser": "npm run build && playwright test"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.66.1"
+  }
+}
