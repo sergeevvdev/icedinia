@@ -248,6 +248,50 @@ test('self-contained build renders and launches without network resources',async
   }
 });
 
+test('a fullscreen countdown shows 3, 2 and 1 before liftoff and respects pause',async({page})=>{
+  await page.setViewportSize({width:390,height:844});
+  await page.emulateMedia({reducedMotion:'no-preference'});
+  const progress=freshProgress();
+  progress.core=build(starter);
+  await seed(page,progress);
+  await page.goto('/');
+  await page.evaluate(()=>{
+    const overlay=document.getElementById('countdown');
+    window.observedCues=[];
+    new MutationObserver(()=>{
+      const {cue}=overlay.dataset, face=overlay.querySelector('.countdown-value');
+      if(!face) return;
+      const style=getComputedStyle(face);
+      window.observedCues.push({cue,face:face.textContent,color:style.color,font:parseFloat(style.fontSize),motion:style.animationName});
+    }).observe(overlay,{attributes:true,attributeFilter:['data-cue']});
+  });
+
+  await action(page,'launch').click();
+  const overlay=page.locator('#countdown');
+  await expect(overlay).toBeVisible();
+  expect(await overlay.boundingBox()).toEqual({x:0,y:0,width:390,height:844});
+  await action(page,'pause').click();
+  await expect(overlay).toHaveText('Пауза');
+  const pausedAt=await page.evaluate(()=>attempt.elapsed);
+  await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+  expect(await page.evaluate(()=>attempt.elapsed)).toEqual(pausedAt);
+  await page.emulateMedia({reducedMotion:'reduce'});
+  await action(page,'pause').click();
+  await page.waitForFunction(()=>attempt?.sim.flare.size>=1);
+  await expect(overlay).toBeHidden();
+
+  const cues=await page.evaluate(()=>window.observedCues);
+  const sequence=cues.filter(cue=>cue.cue!=='pause').filter((cue,i,all)=>cue.cue!==all[i-1]?.cue);
+  expect(sequence.map(cue=>cue.cue)).toEqual(['3','2','1','launch']);
+  expect(sequence.map(cue=>cue.face)).toEqual(['3','2','1','Старт!']);
+  const digits=sequence.slice(0,3);
+  expect(digits.every(({font})=>font>390)).toBe(true);
+  expect(new Set(digits.map(({color})=>color)).size).toBe(3);
+  expect(cues[0].motion).toBe('countdown-pop');
+  const afterPause=cues.slice(cues.findIndex(cue=>cue.cue==='pause')+1);
+  expect(afterPause.every(({motion})=>motion==='none')).toBe(true);
+});
+
 test('developer controls test the campaign without writing into its save',async({page})=>{
   test.setTimeout(60_000);
   const campaignSave=freshProgress();

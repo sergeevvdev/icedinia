@@ -82,7 +82,13 @@
     </div>
     <small id="flight-record"></small>
   </aside>
-  <div id="countdown" aria-live="polite"></div><div id="flight-message" class="flight-message"></div>
+  <div id="countdown" hidden aria-hidden="true">
+    <div class="countdown-orbit"></div>
+    <div class="countdown-sparks"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+    <div id="countdown-display"></div>
+  </div>
+  <span id="countdown-status" class="screen-reader" role="status" aria-atomic="true"></span>
+  <div id="flight-message" class="flight-message"></div>
   <div id="actions" class="flight-actions"></div>
 </section>
 <dialog id="modal"><div id="modal-body"></div></dialog>

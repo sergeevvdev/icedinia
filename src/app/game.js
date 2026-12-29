@@ -106,7 +106,7 @@ function syncAudio() {
     if(!document.hidden) audioCtx.resume().catch(()=>{});
     musicDirector??=createMusicDirector(audioCtx);
     const paused=document.hidden||attempt?.paused;
-    const scene=mode==='finale'?'finale':attempt&&mode!=='result'?'flight':'workshop';
+    const scene=mode==='finale'?'finale':attempt&&mode!=='result'?(attempt.elapsed<0?'countdown':'flight'):'workshop';
     musicDirector(paused?null:scene,state.audio.muted?0:state.audio.music);
   } catch {}
 }
@@ -114,7 +114,7 @@ function reducedMotion() {
   return motionPreference.matches||state.audio.reducedMotion;
 }
 
-function effect(name) {
+function effect(name,count) {
   if(state.audio.muted||!state.audio.sfx||document.hidden) return;
   try {
     audioCtx??=new AudioContext();
@@ -122,7 +122,10 @@ function effect(name) {
     const t=audioCtx.currentTime;
     const oscillator=audioCtx.createOscillator(), gain=audioCtx.createGain();
     let length=.12, frequency=410, finish=150;
-    if(name==='count') {frequency=430;finish=350;}
+    if(name==='count') {
+      frequency=count===3?329.63:count===2?392:523.25;
+      finish=frequency*.985;length=.21;oscillator.type='triangle';
+    }
     if(name==='launch'){frequency=86;finish=42;length=.65;oscillator.type='triangle';}
     if(name==='reward'){frequency=685;finish=1050;length=.3;}
     if(name==='detach'){frequency=220;finish=460;length=.24;}
@@ -760,8 +763,25 @@ function createFlightRocket(a) {
   return {total,width,dropCount:0,links:links.map((link,i)=>({...link,element:element.children[i]})),
     pieces:pieces.map((p,i)=>({...p,element:element.children[links.length+i]}))};
 }
+function paintCountdown({elapsed,paused}) {
+  const overlay=$('countdown');
+  const cue=paused?'pause':elapsed<0?String(Math.ceil(-elapsed)):elapsed<.5?'launch':'';
+  if(overlay.dataset.cue===cue) return;
+  const value=cue==='pause'?'Пауза':cue==='launch'?'Старт!':cue;
+  overlay.dataset.cue=cue;
+  overlay.hidden=!cue;
+  const display=$('countdown-display');
+  if(value) {
+    const face=document.createElement('span');
+    face.className='countdown-value';
+    face.textContent=value;
+    display.replaceChildren(face);
+  } else display.replaceChildren();
+  $('countdown-status').textContent=value;
+}
 function paintFlight(dt=0) {
   const {sim,elapsed,falling}=attempt;
+  paintCountdown(attempt);
   const rocket=attempt.rocket??=createFlightRocket(attempt);
   const view=attempt.visuals.render(attempt,rocket,dt);
   $('f-rocket').style.transform='translate3d('+view.x+'px,'+view.y+'px,0) rotate('+view.angle+'rad) scale('+view.zoom+')';
@@ -802,7 +822,6 @@ function paintFlight(dt=0) {
   const fuel=sim.initialFuel?Math.round(sum(sim.groups.flat(),'fuel')/sim.initialFuel*100):0;
   $('fuel').style.height=fuel+'%';$('fuel').classList.toggle('low',fuel<25);
   $('fuel-number').textContent=fuel+'%';
-  $('countdown').textContent=attempt.paused?'Пауза':elapsed<0?Math.ceil(-elapsed):elapsed<.5?'Старт!':'';
   if(level>attempt.zone) {
     attempt.zone=level;
     attempt.message=campaign.zones[level]+'!';
@@ -845,7 +864,11 @@ function frame(timestamp) {
   if(!a.paused && !document.hidden) {
     a.elapsed+=dt;
     const count=Math.ceil(-a.elapsed);
-    if(count!==a.count&&count>=0) {a.count=count;effect(count?'count':'launch');}
+    if(count!==a.count&&count>=0) {
+      a.count=count;
+      if(count) effect('count',count);
+      else {effect('launch');syncAudio();}
+    }
     const flightTime=clamp(a.elapsed,0,dt);
     if(flightTime<dt) tickBoost(a.sim,(dt-flightTime)*campaign.timeScale);
     if(flightTime>0&&!a.sim.done) {
