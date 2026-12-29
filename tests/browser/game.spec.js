@@ -288,7 +288,9 @@ test('all 250 part and upgrade sprites decode at high density',async({browser})=
           image.src=allArtwork[name];
           try {await image.decode();}
           catch(error) {throw new Error(model.id+' / '+level+' · '+image.src,{cause:error});}
-          results.push({part:model.id,level,path:image.src,width:image.naturalWidth,height:image.naturalHeight});
+          const [width,height]=visualSize(model.id,level);
+          results.push({part:model.id,level,path:image.src,width:image.naturalWidth,height:image.naturalHeight,
+            distortion:Math.abs(width/height-image.naturalWidth/image.naturalHeight)});
         }
       }
       return results;
@@ -297,5 +299,93 @@ test('all 250 part and upgrade sprites decode at high density',async({browser})=
     // Store art is at most 167 CSS px per side. The original source has at least 2× detail.
     const short=assets.filter(asset=>Math.max(asset.width,asset.height)<334);
     expect(short).toEqual([]);
+    expect(assets.filter(asset=>asset.distortion>.001)).toEqual([]);
   } finally {await context.close();}
+});
+
+test('the animated guide points to the tray, the mount and launch in order',async({page})=>{
+  await page.emulateMedia({reducedMotion:'no-preference'});
+  await page.setViewportSize({width:1024,height:768});
+  await page.goto('/');
+  const hint=page.locator('#hint');
+  await expect(hint).toHaveAttribute('data-phase','tray');
+  await expect(page.locator('[data-part="N01"] .guide-tray-arrow')).toHaveCSS('animation-name','guide-point');
+  await page.locator('#tray-category').selectOption('tank');
+  await expect(hint).toHaveAttribute('data-phase','category');
+  await expect(page.locator('#tray-category')).toHaveClass(/guided-category/);
+  await page.locator('#tray-category').selectOption('all');
+  await expect(hint).toHaveAttribute('data-phase','tray');
+  for(const id of starter) {
+    await expect(page.locator('[data-part="'+id+'"]')).toHaveClass(/suggested/);
+    await page.locator('[data-part="'+id+'"]').click();
+    await expect(hint).toHaveAttribute('data-phase','attach');
+    const target=page.locator('#assembly .guide-port');
+    await expect(target.locator('.guide-port-arrow')).toBeVisible();
+    await target.click();
+  }
+  await expect(hint).toHaveAttribute('data-phase','launch');
+  await expect(action(page,'launch')).toHaveClass(/guided-launch/);
+  const sizes=await page.evaluate(()=>{
+    const box=selector=>document.querySelector(selector).getBoundingClientRect().toJSON();
+    return {start:box('#launch'),shop:box('.wall-nav [data-action=shop]'),map:box('.wall-nav [data-action=map]'),tray:box('.tool-tray')};
+  });
+  expect(sizes.start.width).toBeGreaterThan(130);
+  expect(sizes.start.width).toBe(sizes.start.height);
+  expect(sizes.start.left).toBeGreaterThan(sizes.tray.right);
+  expect(sizes.shop.height).toBeGreaterThanOrEqual(64);
+  expect(sizes.map.height).toBeGreaterThanOrEqual(64);
+
+  await action(page,'sound').click();
+  await action(page,'toggle-motion').click();
+  await action(page,'close').click();
+  const quiet=await action(page,'launch').evaluate(button=>getComputedStyle(button,'::after').animationName);
+  expect(quiet).toBe('none');
+  await action(page,'skip-tutorial').click();
+  await expect(hint).toHaveAttribute('data-phase','');
+  await expect(action(page,'launch')).not.toHaveClass(/guided-launch/);
+});
+
+test('the native body and variable-width engine row keep their proportions in flight',async({page})=>{
+  const progress=freshProgress();
+  progress.tutorial=false;
+  progress.core=build(['N03','C02','F03','E01'],{2:['B02']},4);
+  for(const id of ['N03','C02','F03','B02']) progress.levels[id]=1;
+  progress.tuned['engine-3-1']={id:'E01',level:4};
+  await seed(page,progress);
+  await page.goto('/');
+  await expect(page.locator('#assembly [data-build-key]')).toHaveCount(8);
+
+  const references=await page.evaluate(async ()=>{
+    const load=async path=>{
+      const image=new Image();
+      image.src=path;
+      await image.decode();
+      return image.naturalWidth/image.naturalHeight;
+    };
+    return Promise.all(['B02','C02','E04','F03'].map(async id=>{
+      const source=await load('assets/art-references/'+id.toLowerCase()+'.webp');
+      return Math.max(...await Promise.all([1,2,3,4,5].map(async level=>
+        Math.abs(source-await load(allArtwork[partArtwork(id,level)])))));
+    }));
+  });
+  expect(references.every(value=>value<.01)).toBe(true);
+  const before=await page.evaluate(()=>{
+    const boxes=[...document.querySelectorAll('#assembly [data-build-key]')].map(button=>({
+      width:button.offsetWidth,height:button.offsetHeight,
+      shape:getComputedStyle(button.querySelector('.sprite')).backgroundSize,
+    }));
+    const layout=geometry(state.core);
+    const engine=layout.pieces.filter(piece=>piece.id==='E01');
+    return {boxes,gaps:engine.slice(1).map((part,i)=>part.x-engine[i].x-engine[i].w),
+      totalWidth:engine.at(-1).x+engine.at(-1).w+engine[0].x};
+  });
+  expect(before.boxes.every(box=>box.shape==='contain')).toBe(true);
+  expect(before.gaps.every(gap=>Math.abs(gap-8)<.01)).toBe(true);
+  expect(before.totalWidth).toBeCloseTo(0,4);
+  await action(page,'launch').click();
+  await expect(page.locator('#f-rocket .piece')).toHaveCount(8);
+  const inFlight=await page.locator('#f-rocket .piece').evaluateAll(pieces=>pieces.map(piece=>({
+    width:piece.offsetWidth,height:piece.offsetHeight,shape:getComputedStyle(piece.querySelector('.sprite')).backgroundSize,
+  })));
+  expect(inFlight).toEqual(before.boxes);
 });

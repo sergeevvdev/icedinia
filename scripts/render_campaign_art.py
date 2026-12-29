@@ -1,5 +1,6 @@
 """Render original campaign additions in the workshop's side-view projection."""
 from pathlib import Path
+import json
 import math
 import re
 import random
@@ -16,8 +17,6 @@ ZONES = "highsky atmosphere redplanet asteroids giant icegiant systemedge nearst
 DESIGN_SIZE = 192
 SCALE = 4
 PART_PIXELS = 480
-PART_SHAPES = {"nose":(89,93),"cabin":(85,113),"tank":(85,115),"engine":(85,102),
-               "boost":(31,97),"fin":(49,52),"joint":(87,26),"module":(33,47),"hull":(91,95)}
 GENERATED_DESIGNS = {"B02","C02","E04","F03"}
 EXTRA_DESIGNS = {"N03","U01"}
 OPTIONAL_ART = ROOT / "src/assets/art-references"
@@ -242,11 +241,11 @@ def make_model(identifier, kind, color, level):
         band(draw,58,11,metal,79,21)
         rivets(draw,[(22,68),(22,119),(88,110)])
     elif kind=="joint":
-        lathe(draw,[(10,69),(22,86),(167,86),(182,69)],color)
-        for y in [13,77,155]: band(draw,y,87,trim,23)
+        lathe(draw,[(69,69),(76,85),(118,85),(125,69)],color)
+        for y in [71,116]: band(draw,y,86,trim,8)
         for x in (43,73,102,132,151):
-            draw.rounded_rectangle((x-6,43,x+5,137),4,fill=shade(color,.58),outline=shade(color,1.15,8),width=2)
-        if number>=3: draw.line((27,104,161,104),fill=mix(color,(221,253,250),.64),width=6)
+            draw.rounded_rectangle((x-6,82,x+5,112),4,fill=shade(color,.58),outline=shade(color,1.15,8),width=2)
+        if number>=3: draw.line((27,99,161,99),fill=mix(color,(221,253,250),.64),width=3)
     elif kind=="hull":
         lathe(draw,[(12,48),(30,70),(154,70),(178,50)],color)
         for y in ([24,52,80,108,136] if number==1 else [18,52,124,159]):
@@ -292,7 +291,7 @@ def make_model(identifier, kind, color, level):
         overlay=Image.new("RGBA",image.size)
         tune=ModelDraw(overlay)
         level_trim=mix(trim,(236,223,174),.38)
-        add_y=139 if kind in {"nose","cabin"} else 43 if kind in {"boost","engine","joint"} else 143
+        add_y={"nose":139,"cabin":139,"boost":43,"engine":43,"joint":100}.get(kind,143)
         band(tune,add_y,69,level_trim,7+level*2)
         for x in (51,72,97,120,143):
             tune.rounded_rectangle((x-4,add_y+2,x+3,add_y+9),2,fill=shade(level_trim,.76),outline=shade(level_trim,1.17))
@@ -310,24 +309,23 @@ def make_model(identifier, kind, color, level):
         image.paste(overlay,(0,0),Image.composite(overlay.getchannel("A"),Image.new("L",image.size),alpha))
     # Trim the transparent canvas so the geometry uses the full rendered outline.
     image=image.crop(image.getbbox())
-    return fitted_part(image,kind)
+    return fitted_part(image)
 
 
-def fitted_part(image,kind):
-    width,height=PART_SHAPES[kind]
-    unit=PART_PIXELS/max(width,height)
-    target=round(width*unit),round(height*unit)
-    return image.resize(target,Image.Resampling.LANCZOS)
+def fitted_part(image):
+    scale=PART_PIXELS/max(image.size)
+    size=tuple(round(length*scale) for length in image.size)
+    return image.resize(size,Image.Resampling.LANCZOS)
 
 
 def model_variants(image,kind,color):
-    """Tune the generated models with care to preserve the outline and hard points."""
-    image=image.crop(image.getbbox()).resize((DESIGN_SIZE*SCALE,DESIGN_SIZE*SCALE),Image.Resampling.LANCZOS)
-    yield fitted_part(image,kind)
+    """Add hardware without altering the reference's silhouette or aspect ratio."""
+    image=fitted_part(image.crop(image.getbbox()))
+    yield image
     for level in range(2,6):
         result=image.copy()
         accent=mix(color,GOLD,.48)
-        overlay=Image.new("RGBA",image.size)
+        overlay=Image.new("RGBA",(DESIGN_SIZE*SCALE,DESIGN_SIZE*SCALE))
         tool=ModelDraw(overlay)
         position={"boost":114,"tank":142,"cabin":144,"engine":46}[kind]
         band(tool,position,61,accent,6+level*2)
@@ -341,8 +339,9 @@ def model_variants(image,kind,color):
                 tool.rounded_rectangle((x-2,88,x+2,117),2,fill=glow)
         if level>=5:
             band(tool,position+16,60,mix(color,(244,219,139),.66),5)
+        overlay=overlay.resize(image.size,Image.Resampling.LANCZOS)
         result.paste(overlay,(0,0),Image.composite(overlay.getchannel("A"),Image.new("L",image.size),image.getchannel("A")))
-        yield fitted_part(result,kind)
+        yield result
 
 
 def world(key, index):
@@ -455,12 +454,27 @@ def write_manifest():
     js.write_text("const campaignArtwork = {\n"+"".join(f"  '{key}':'{value}',\n" for key,value in paths.items())+"};\n","utf-8")
 
 
+def write_sizes():
+    source=ROOT/"src"
+    asset_dir=source/"assets"
+    sizes={}
+    for manifest in ("assets.js","tuning-assets.js","campaign-art.js"):
+        entries=re.findall(r"""['"]?([\w-]+)['"]?\s*:\s*'(assets/sprites/[^']+\.webp)'""",
+                           (asset_dir/manifest).read_text(encoding="utf-8"))
+        for key,path in entries:
+            with Image.open(source/path) as image:
+                sizes[key]=image.size
+    rows="".join(f"  {json.dumps(key)}: {json.dumps(size)},\n" for key,size in sorted(sizes.items()))
+    (asset_dir/"artwork-size.js").write_text("const artworkSize = {\n"+rows+"};\n",encoding="utf-8")
+
+
 if __name__=="__main__":
     import sys
     if "--worlds" in sys.argv:
         for index,key in enumerate(ZONES):
             world(key,index).save(SPRITES/f"{key}.webp",quality=88)
         tundra()
-    else:
+    elif "--sizes" not in sys.argv:
         render_parts()
     write_manifest()
+    write_sizes()

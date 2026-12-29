@@ -152,14 +152,22 @@ const partTint = {
   E02:'hue-rotate(205deg) saturate(1.2)', E03:'hue-rotate(40deg) brightness(1.1)',
   B02:'hue-rotate(227deg) saturate(.85)',
 };
-function art(id,level=1,flip=false) {
+function partArtwork(id,level) {
   const newAsset=id.toLowerCase()+'-'+level;
   const tuned=level>1?tunedArt[id]?.[Math.min(5,level)-2]:null;
-  const asset=campaignArtwork[newAsset]?newAsset:tuned??partArt[id]??models[id].kind;
+  return campaignArtwork[newAsset]?newAsset:tuned??partArt[id]??models[id].kind;
+}
+function art(id,level=1,flip=false) {
+  const asset=partArtwork(id,level);
   const direction=flip?'scaleX(-1)':'none';
-  const filter=tuned||campaignArtwork[newAsset]?'none':partTint[id]??'none';
+  const filter=level===1&&!campaignArtwork[asset]?partTint[id]??'none':'none';
   return '<span class="artwork" style="transform:'+direction+
     '"><span class="sprite" style="--sprite:var(--asset-'+asset+');filter:'+filter+'"></span></span>';
+}
+function visualSize(id,level) {
+  const size=shapes[models[id].kind];
+  const [width,height]=artworkSize[partArtwork(id,level)]??size;
+  return [size[1]*width/height,size[1]];
 }
 const countParts=core=>core.reduce((n,p)=>n+sparkCount(p)+p.sides.filter(Boolean).length,0);
 const verticalJoin=2;
@@ -168,37 +176,43 @@ const engineGap=8;
 function sidePosition(p,w,h,side) {
   return {x:side?p.w/2+sideJoin:-p.w/2-w-sideJoin,y:p.y+(p.h-h)/2};
 }
-function geometry(core) {
+function geometry(core,levelFor=currentLevel) {
   const total=core.reduce((n,p)=>n+shapes[models[p.id].kind][1],0)+Math.max(0,core.length-1)*verticalJoin;
   let y=-total/2, stage=0;
   const pieces=[], axis=[];
   core.forEach((p,index)=>{
-    const part=models[p.id], [w,h]=shapes[part.kind];
-    const copies=sparkCount(p);
-    const span=copies*w+(copies-1)*engineGap;
+    const cluster=[p,...(p.sparks??[])];
+    const sizes=cluster.map(part=>visualSize(part.id,levelFor(part)));
+    const h=sizes[0][1];
+    const span=sizes.reduce((width,[w])=>width+w,0)+(cluster.length-1)*engineGap;
     const main={id:p.id,key:p.key,anchor:p.key,index,side:null,x:-span/2,y,w:span,h,stage};
     axis.push(main);
-    [p,...(p.sparks??[])].forEach((engine,i)=>pieces.push({...main,w,
-      x:main.x+i*(w+engineGap),key:engine.key,
-      beam:i===0&&copies>1?span-w+12:0,
-    }));
+    let x=main.x;
+    cluster.forEach((engine,i)=>{
+      const [w]=sizes[i];
+      const beam=i===0&&cluster.length>1?span-w/2-sizes.at(-1)[0]/2+12:0;
+      pieces.push({...main,w,x,key:engine.key,beam});
+      x+=w+engineGap;
+    });
     p.sides.forEach((instance,side)=>{
       if(!instance) return;
-      const [sw,sh]=shapes[models[instance.id].kind];
-      pieces.push({id:instance.id,key:instance.key,anchor:p.key,index,side,stage,...sidePosition(main,sw,sh,side),w:sw,h:sh});
+      const [w,height]=visualSize(instance.id,levelFor(instance));
+      const scale=Math.min(1,h/height);
+      pieces.push({id:instance.id,key:instance.key,anchor:p.key,index,side,stage,...sidePosition(main,w*scale,height*scale,side),w:w*scale,h:height*scale});
     });
-    if(part.kind==='joint') stage++;
+    if(models[p.id].kind==='joint') stage++;
     y+=h+verticalJoin;
   });
   return {pieces,axis,total,width:2*pieces.reduce((bound,p)=>Math.max(bound,-p.x,p.x+p.w),0)};
 }
-function matching(core,id) {
+function matching(core,id,level) {
   if(!id || countParts(core)>=campaign.limit) return [];
-  const kind=models[id].kind, [w,h]=shapes[kind], {axis}=geometry(core);
+  const kind=models[id].kind, [w,h]=visualSize(id,level), {axis}=geometry(core);
   if(sideKinds.includes(kind)) {
     return axis.flatMap((p,index)=>{
       if(!sideHost(models[p.id].kind)) return [];
-      return core[index].sides.flatMap((current,side)=>current?[]:[{index,side,...sidePosition(p,w,h,side),w,h,kind:'side'}]);
+      const scale=Math.min(1,p.h/h), sw=w*scale, sh=h*scale;
+      return core[index].sides.flatMap((current,side)=>current?[]:[{index,side,...sidePosition(p,sw,sh,side),w:sw,h:sh,kind:'side'}]);
     });
   }
   const rows=id==='E01'?axis.flatMap((p,index)=>p.id===id&&sparkCount(core[index])<maxSparksInRow
@@ -225,8 +239,8 @@ function withoutMove() {
   return core;
 }
 let ports=[];
-function validMounts(core,id) {
-  return matching(core,id).filter(port=>coreValid(mountedCore(core,port,id)));
+function validMounts(core,id,level=1) {
+  return matching(core,id,level).filter(port=>coreValid(mountedCore(core,port,id)));
 }
 function unavailablePart(id) {
   if(validMounts(state.core,id).length) return '';
@@ -250,17 +264,24 @@ function renderCatalog() {
   const owned=catalog.filter(p=>state.levels[p.id]).map(model=>({model,level:1,key:null}));
   const stored=Object.entries(state.tuned).filter(([key,part])=>!mounted.has(key)&&models[part.id])
     .map(([key,part])=>({model:models[part.id],level:part.level,key}));
-  const suggested=state.tutorial&&!choice?startingBlueprint.find(id=>!assembled.some(p=>p.id===id)):null;
+  const suggested=!choice?tutorialStep().part:null;
   target.innerHTML=[...stored,...owned].filter(({model})=>trayKind==='all'||trayKind===model.kind).map(({model:p,level,key})=>{
     const reason=unavailablePart(p.id);
     const active=choice?.id===p.id&&!choice.move&&(choice.reserve??null)===key;
-    return '<button class="part-card'+(active?' active':p.id===suggested&&!reason?' suggested':'')+'" data-part="'+p.id+
+    const guide=!key&&p.id===suggested&&!reason;
+    return '<button class="part-card'+(active?' active':guide?' suggested':'')+'" data-part="'+p.id+
       '" '+(key?'data-stored="'+key+'" ':'')+'title="'+(reason||p.description)+'" '+(reason?'disabled aria-label="'+p.name+' · '+reason+'"':'')+'>'+
       (level>1?'<span class="level">ур. '+level+'</span>':'')+
       '<span class="mini">'+art(p.id,level)+'</span><b>'+p.name+'</b>'+
+      (guide?'<span class="guide-tray-arrow" aria-hidden="true">↓</span>':'')+
       (reason?'<span class="part-unavailable">'+reason+'</span>':'')+'</button>';
   }).join('');
   target.scrollLeft=left;
+  const card=target.querySelector('.suggested');
+  if(card) {
+    const visible=target.getBoundingClientRect(), selected=card.getBoundingClientRect();
+    target.scrollLeft+=Math.min(0,selected.left-visible.left)+Math.max(0,selected.right-visible.right);
+  }
   refreshTray();
 }
 const previewKey='mount-preview';
@@ -281,7 +302,7 @@ const rectangle=p=>'left:'+p.x+'px;top:'+p.y+'px;width:'+p.w+'px;height:'+p.h+'p
 const pieceStyle=p=>rectangle(p)+';--engine-beam:'+(p.beam||0)+'px';
 function previewLayout(core,port) {
   if(!port) return null;
-  const proposed=geometry(mountedCore(core,port,choice.id));
+  const proposed=geometry(mountedCore(core,port,choice.id),part=>part.key===previewKey?choice.level:currentLevel(part));
   const key=previewKey;
   return {geometry:proposed,key,sprite:proposed.pieces.find(p=>p.key===key)};
 }
@@ -297,7 +318,7 @@ function mountLabel(port) {
 }
 function renderBuild() {
   const core=withoutMove(), base=geometry(core), area=$('build-area');
-  ports=choice?validMounts(core,choice.id):[];
+  ports=choice?validMounts(core,choice.id,choice.level):[];
   // A single valid attachment can open its space immediately. At a junction
   // with several possible targets the position of each hitbox stays fixed.
   fixedPreview=ports.length===1?previewLayout(core,ports[0]):null;
@@ -312,16 +333,19 @@ function renderBuild() {
   const current=fixedPreview?.geometry??base;
   const markup=current.pieces.filter(p=>p.key!==fixedPreview?.key).map(p=>{
     const isNew=placed===p.key;
+    const sparkle=isNew?'<span class="snap-stars" aria-hidden="true"><i></i><i></i><i></i></span>':'';
     return '<button class="piece'+(isNew?' placed':'')+'" data-piece="'+p.key+'" data-side="'+(p.side??'')+
-      '" data-engine="'+(p.engine??'')+'" data-build-key="'+p.key+'" aria-label="'+models[p.id].name+'" aria-haspopup="dialog" style="'+pieceStyle(p)+'">'+art(p.id,currentLevel(p),p.side===0)+'</button>';
+      '" data-engine="'+(p.engine??'')+'" data-build-key="'+p.key+'" aria-label="'+models[p.id].name+'" aria-haspopup="dialog" style="'+pieceStyle(p)+'">'+art(p.id,currentLevel(p),p.side===0)+sparkle+'</button>';
   }).join('');
   $('assembly').innerHTML='<div id="construction-pieces">'+markup+'</div><div id="construction-joiners"></div>'+
     ports.map((port,index)=>{
       const sprite=fixedPreview?.sprite;
       const rect=sprite??(port.kind==='between'?{...port,y:port.y-10,h:20}:port);
-      const classes='drop-zone '+(!sprite&&port.kind==='between'?'seam-zone':'shape-zone');
+      const classes='drop-zone '+(!sprite&&port.kind==='between'?'seam-zone':'shape-zone')+
+        (index===0&&state.tutorial?' guide-port':'');
+      const marker=index===0&&state.tutorial?'<span class="guide-port-arrow" aria-hidden="true">↓</span>':'';
       return '<button class="'+classes+'" data-port="'+index+'" aria-label="'+models[choice.id].name+' · '+mountLabel(port)+'" style="'+zonePosition(rect)+'">'+
-        '<span class="drop-shaped">'+((sprite||port.kind!=='between')?art(choice.id,choice.level,port.side===0):'<span class="seam-guide"></span>')+'</span></button>';
+        '<span class="drop-shaped">'+((sprite||port.kind!=='between')?art(choice.id,choice.level,port.side===0):'<span class="seam-guide"></span>')+'</span>'+marker+'</button>';
     }).join('')+'<div class="placement-ghost" id="placement-ghost" hidden></div>';
   placed=null;
   previewPort=null;
@@ -333,7 +357,8 @@ function updateJoiners(layout,excluded) {
   for(let i=1;i<shells.length;i++) {
     const upper=shells[i-1], lower=shells[i];
     if(lower.y-upper.y-upper.h>verticalJoin+1) continue;
-    links.push('<i style="'+rectangle({x:-16,y:upper.y+upper.h-2,w:32,h:verticalJoin+4})+'"></i>');
+    const width=Math.min(32,upper.w*.60,lower.w*.60);
+    links.push('<i style="'+rectangle({x:-width/2,y:upper.y+upper.h-2,w:width,h:verticalJoin+4})+'"></i>');
   }
   for(const p of layout.pieces) {
     if(p.side==null||p.key===excluded) continue;
@@ -379,17 +404,46 @@ function score(metric,key,scale) {
   if(key==='drag') return Math.round(100*(.32-metric.drag)/.32);
   return Math.round(100*(1-Math.exp(-metric[key]/scale)));
 }
+function tutorialStep() {
+  if(!state.tutorial||readOnly) return {};
+  const core=state.core;
+  const hasEngine=stageGroups(core,state.levels,state.tuned)
+    .some(stage=>stage.some(part=>part.kind==='tank')&&stage.some(part=>part.kind==='engine'));
+  if(hasEngine) return {phase:'launch',text:'Ракета готова! Нажми «На старт!»'};
+  const kindOrder=core.length?['cabin','tank','engine']:['nose'];
+  const present=new Set(core.map(part=>models[part.id].kind));
+  const suggested=kindOrder.filter(kind=>!present.has(kind))
+    .map(kind=>startingBlueprint.find(id=>models[id].kind===kind))
+    .find(id=>validMounts(core,id).length);
+  if(!suggested) return {};
+  if(trayKind!=='all'&&trayKind!==models[suggested].kind) {
+    return {phase:'category',text:'Выбери «Все детали» в лотке'};
+  }
+  return {phase:'tray',part:suggested,text:'Возьми деталь «'+models[suggested].name+'»'};
+}
 function engineHint() {
-  if(!state.core.length) return state.tutorial?'Возьми «Стрелу» и поставь на верстак.':'Поставь деталь на верстак.';
+  if(!state.core.length) return 'Поставь деталь на верстак.';
   if(!coreValid(state.core)) return 'Проверь, как соединены детали.';
   const group=stageGroups(state.core,state.levels,state.tuned);
-  if(state.tutorial&&state.core.length===1&&state.core[0].id==='N01') return 'Поставь «Пилота» под носом.';
-  if(!group.flat().some(p=>p.kind==='tank')) return 'Поставь бак под кабиной.';
+  if(!group.flat().some(p=>p.kind==='tank')) return 'Поставь бак.';
   if(!group.some(parts=>parts.some(p=>p.kind==='tank')&&parts.some(p=>p.kind==='engine'))) return 'Поставь двигатель под баком.';
-  return state.tutorial?'Ракета готова. Нажми «На старт!»':'Нажми на деталь, чтобы улучшить её.';
+  return 'Нажми на деталь, чтобы улучшить её.';
 }
 function renderHint() {
-  $('hint').textContent=notice || (choice ? (ports.length?'Поставь деталь в светящуюся область.':'Здесь пока нет места для этой детали.') : engineHint());
+  const step=choice&&ports.length?{phase:'attach',text:'Поставь деталь на светящееся место'}:tutorialStep();
+  const text=notice||(choice&&!ports.length?'Здесь пока нет места для этой детали.':step.text??engineHint());
+  const hint=$('hint');
+  hint.dataset.phase=notice?'':step.phase??'';
+  if($('hint-text').textContent!==text) $('hint-text').textContent=text;
+  const picture=$('hint-picture');
+  const mark=hint.dataset.phase==='tray'?'tray':hint.dataset.phase;
+  if(picture.dataset.mark!==mark) {
+    picture.dataset.mark=mark;
+    picture.innerHTML=mark==='launch'?'<span class="clay-icon launch-icon"></span>':
+      mark==='attach'?icon('center'):mark==='tray'||mark==='category'?icon('box'):'';
+  }
+  $('tray-category').classList.toggle('guided-category',mark==='category');
+  $('launch').classList.toggle('guided-launch',!choice&&!notice&&step.phase==='launch');
 }
 function renderInfo() {
   $('launch').disabled=!state.core.length||!coreValid(state.core)||readOnly;
@@ -400,8 +454,11 @@ function renderInfo() {
   $('clear').disabled=!state.core.length||readOnly;
   $('workshop-meters').innerHTML=rocketMeters();
   const next=route[zoneAt(state.record)+1];
-  $('mission').innerHTML='<button data-action="map"><span>Рекорд</span><b id="workshop-record">'+formatHeight(state.record)+'</b>'+
-    '<span>'+(next?'Дальше · '+next.name:'Свободный полёт')+'</span></button>';
+  const current=route[zoneAt(state.record)];
+  $('mission').innerHTML='<button data-action="map">'+
+    '<span class="mission-world" aria-hidden="true" style="--mission-world:var(--asset-'+(next??current).asset+')"></span>'+
+    '<span class="mission-details"><span>Рекорд</span><b id="workshop-record">'+formatHeight(state.record)+'</b>'+
+    '<span class="mission-next">'+(next?'Дальше · '+next.name:'Свободный полёт')+'</span></span></button>';
   $('skip-tutorial').hidden=!state.tutorial;
   $('developer-badge').hidden=!developer;
 }
@@ -703,7 +760,7 @@ function stopMotor(a) {
   motor.source.onended=()=>{motor.source.disconnect();motor.tone.disconnect();motor.volume.disconnect();};
 }
 function createFlightRocket(a) {
-  const {pieces,total,width}=geometry(a.core);
+  const {pieces,total,width}=geometry(a.core,part=>levelOf(part,a.levels,a.tuned));
   $('f-rocket').innerHTML=pieces.map(p=>'<div class="piece" style="'+pieceStyle(p)+'">'+
     art(p.id,levelOf(p,a.levels,a.tuned),p.side===0)+(models[p.id].kind==='tank'?'<span hidden class="empty-tank" aria-label="Бак пуст">∅</span>':'')+'</div>').join('');
   return {total,width,pieces:pieces.map((p,i)=>({...p,element:$('f-rocket').children[i]}))};
@@ -981,7 +1038,7 @@ document.addEventListener('click',event=>{
     case 'zoom-out':buildZoom=Math.max(.60,buildZoom/1.16);renderBuild();break;
     case 'center':buildZoom=1;renderBuild();break;
     case 'help':help();break;
-    case 'tutorial':if(!readOnly){state.tutorial=true;save();closeModal();render();}break;
+    case 'tutorial':if(!readOnly){state.tutorial=true;trayKind='all';save();closeModal();render();}break;
     case 'skip-tutorial':if(!readOnly){state.tutorial=false;save();render();}break;
     case 'close':closeModal();break;
     case 'reset':if(!readOnly&&confirm('Начать с нуля?')&&confirm('Стереть сборку, монеты и рекорд?')) {
@@ -1063,7 +1120,7 @@ document.addEventListener('pointermove',event=>{
     if(Math.hypot(x-dragging.x,y-dragging.y)<7) return;
     $('app').setPointerCapture(event.pointerId);
     choose(dragging.id,dragging.move,dragging.reserve);
-    const [w,h]=shapes[models[dragging.id].kind];
+    const [w,h]=visualSize(dragging.id,dragging.level);
     const badge=document.createElement('span');
     badge.className='drag-carrier';badge.style.width=w*.77+'px';badge.style.height=h*.77+'px';
     badge.innerHTML=art(dragging.id,dragging.level);
@@ -1155,7 +1212,10 @@ document.addEventListener('change',event=>{
     }
   }
   if(event.target.id==='tray-category') {
-    trayKind=event.target.value;renderCatalog();$('catalog').scrollLeft=0;refreshTray();
+    trayKind=event.target.value;
+    $('catalog').scrollLeft=0;
+    renderCatalog();
+    renderHint();
   }
   if(event.target.id==='shop-category') {
     shopKind=event.target.value;shop(false);$('shop-category').focus();

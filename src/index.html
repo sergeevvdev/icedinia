@@ -11,16 +11,19 @@
   <header class="wood-sign"><h1>Вперед<br>ракета</h1><p>Мастерская</p></header>
   <div class="wall-nav">
     <nav aria-label="Разделы мастерской">
-      <button class="clay clay-green" data-action="shop"><span class="clay-icon basket"></span>Лавка</button>
-      <button class="clay clay-blue" data-action="map"><span class="clay-icon map"></span>Карта</button>
+      <button class="clay clay-green workshop-nav" data-action="shop"><span class="clay-icon basket"></span>Лавка</button>
+      <button class="clay clay-blue workshop-nav" data-action="map"><span class="clay-icon map"></span>Карта</button>
       <button class="clay clay-cream" id="sound" data-action="sound" aria-label="Настройки звука" title="Настройки"><span class="clay-icon gear"></span></button>
     </nav>
     <button class="clay clay-lilac" id="developer-badge" data-action="dev-panel" hidden>Песочница</button>
     <div class="wallet" aria-label="Монеты"><span id="wallet-coin"></span><strong id="coins">40</strong></div>
   </div>
   <section id="scene" aria-label="Ракета на верстаке">
-    <div id="build-area"><div id="assembly"></div></div>
-    <div class="hint" id="hint" role="status"></div>
+    <div id="build-area">
+      <div class="blueprint-mat" aria-hidden="true"></div>
+      <div id="assembly"></div>
+    </div>
+    <div class="hint" id="hint" role="status"><span id="hint-picture" aria-hidden="true"></span><span id="hint-text"></span></div>
   </section>
   <aside class="clip-note" id="mission"></aside>
   <div class="board-meters" id="workshop-meters" aria-label="Характеристики ракеты"></div>
@@ -84,6 +87,7 @@
 <script src="assets/assets.js"></script>
 <script src="assets/tuning-assets.js"></script>
 <script src="assets/campaign-art.js"></script>
+<script src="assets/artwork-size.js"></script>
 <script src="game/campaign.js"></script>
 <script src="game/physics.js"></script>
 <script src="game/progress.js"></script>
