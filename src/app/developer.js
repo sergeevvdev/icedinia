@@ -20,11 +20,9 @@ function loadDeveloperPreset(state,name,nextId) {
     sides:[0,1].map(side=>preset.sides?.[index]?.[side]?makePart(preset.sides[index][side]):null),
     sparks:Array.from({length:id==='E01'?(preset.sparks??1)-1:0},()=>makePart('E01')),
   }));
-  state.tuned={};
+  for(const id of Object.keys(state.levels)) state.levels[id]=1;
   for(const part of state.core.flatMap(part=>[part,...part.sides.filter(Boolean),...part.sparks])) {
-    state.levels[part.id]=1;
-    const level=preset.levels?.[part.id];
-    if(level) state.tuned[part.key]={id:part.id,level};
+    state.levels[part.id]=preset.levels?.[part.id]??1;
   }
   state.tutorial=false;
   state.pendingResult=null;

@@ -13,8 +13,8 @@ function build(ids,sides={},sparks=1) {
     sparks:Array.from({length:id==='E01'?sparks-1:0},(_,i)=>({id,key:'engine-'+index+'-'+i})),
   }));
 }
-function simulate(core,levels,tuned=null,manual=false) {
-  const flight=makeFlight(core,levels,tuned);
+function simulate(core,levels,manual=false) {
+  const flight=makeFlight(core,levels);
   tickBoost(flight,physicsSettings.countdown*physicsSettings.timeScale);
   while(!flight.done) {
     if(manual) {
@@ -46,9 +46,9 @@ const recipes=[
 function playCampaign() {
   const state=freshProgress(), log=[];
   let previous=null;
-  function launch(core,tuned) {
-    const groups=stageGroups(core,state.levels,tuned);
-    const flight=simulate(core,state.levels,tuned);
+  function launch(core) {
+    const groups=stageGroups(core,state.levels);
+    const flight=simulate(core,state.levels);
     const parts=groups.flat();
     const result=settleFlight(state,{id:'flight-'+state.totalLaunches,distance:flight.u,failed:flight.failed,
       mass:measure(parts).mass,asymmetry:Math.abs(parts.reduce((moment,p)=>moment+p.mass*p.side,0))>.01,
@@ -59,18 +59,12 @@ function playCampaign() {
   function earn(cost) {
     while(state.money<cost) {
       assert(previous&&state.totalLaunches<250,'no affordable progression path');
-      launch(previous.core,previous.tuned);
+      launch(previous);
     }
   }
   for(const recipe of recipes) {
-    const core=build(recipe.ids,recipe.sides,recipe.sparks), tuned={};
+    const core=build(recipe.ids,recipe.sides,recipe.sparks);
     const parts=core.flatMap(part=>[part,...part.sides.filter(Boolean),...part.sparks]);
-    const copies=new Map();
-    for(const part of parts) {
-      const index=copies.get(part.id)??0;
-      part.key='campaign-'+part.id+'-'+index;
-      copies.set(part.id,index+1);
-    }
     for(const id of new Set(parts.map(part=>part.id))) {
       if(state.levels[id]) continue;
       assert(state.record>=definitions[id].unlock,recipe.name+' requires '+id);
@@ -78,20 +72,18 @@ function playCampaign() {
       assert(buyPart(state,id));
     }
     state.core=core;
-    for(const part of parts) {
-      const level=recipe.levels?.[part.id]??1;
-      for(let from=state.tuned[part.key]?.level??1;from<level;from++) {
-        earn(upgradePrice(part.id,from));
-        assert(upgradeOwnedPart(state,part));
+    for(const [id,level] of Object.entries(recipe.levels??{})) {
+      while(state.levels[id]<level) {
+        earn(upgradePrice(id,state.levels[id]));
+        assert(upgradeOwnedPart(state,id));
       }
-      if(state.tuned[part.key]?.id===part.id) tuned[part.key]=state.tuned[part.key];
     }
-    const {flight,result}=launch(core,tuned);
+    const {flight,result}=launch(core);
     const reached=zoneAt(flight.u);
     assert(reached>=recipe.reach,recipe.name+' only reached '+route[reached].name);
     log.push({rocket:recipe.name,launch:state.totalLaunches,zone:reached,distance:+flight.u.toFixed(2),
       seconds:+(flight.t/physicsSettings.timeScale).toFixed(1),coins:result.coins});
-    previous={core,tuned};
+    previous=core;
   }
   assert(state.freeMode&&state.levels.E09);
   return {state,log};

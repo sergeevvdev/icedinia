@@ -24,7 +24,7 @@ function coreValid(core) {
 function freshProgress() {
   return {
     version:1, money:0, record:0, totalLaunches:0, freeMode:false,
-    levels:Object.fromEntries(campaignStarters.map(id=>[id,1])), core:[], tuned:{}, tutorial:true,
+    levels:Object.fromEntries(campaignStarters.map(id=>[id,1])), core:[], tutorial:true,
     lastFlightId:null,lastResult:null,pendingResult:null,
     audio:{music:.34,sfx:.68,muted:false,reducedMotion:false},
   };
@@ -39,7 +39,9 @@ function normalizedProgress(data) {
   state.freeMode=data.freeMode===true&&state.record>=progressData.route.at(-1).u;
   state.totalLaunches=Math.floor(finite(data.totalLaunches,0,Number.MAX_SAFE_INTEGER));
   state.tutorial=data.tutorial!==false;
-  for(const id of Object.keys(data.levels)) if(Object.hasOwn(progressModels,id)) state.levels[id]=1;
+  for(const [id,level] of Object.entries(data.levels)) {
+    if(Object.hasOwn(progressModels,id)) state.levels[id]=Number.isInteger(level)&&level>=1&&level<=5?level:1;
+  }
   for(const name of ['music','sfx']) state.audio[name]=finite(data.audio?.[name],0,1,state.audio[name]);
   for(const name of ['muted','reducedMotion']) state.audio[name]=data.audio?.[name]===true;
   const keyValid=key=>typeof key==='string'&&/^[a-zA-Z0-9_-]{1,120}$/.test(key);
@@ -61,9 +63,12 @@ function normalizedProgress(data) {
     state.core.push(clean);
   }
   const fitted=new Map(state.core.flatMap(part=>[part,...part.sparks,...part.sides.filter(Boolean)]).map(part=>[part.key,part.id]));
+  // Older saves stored upgrades on both mounted and detached copies.
   for(const [key,part] of Object.entries(data.tuned??{})) {
-    if(keyValid(key)&&state.levels[part?.id]&&(!fitted.has(key)||fitted.get(key)===part.id)&&
-       Number.isInteger(part.level)&&part.level>=2&&part.level<=5) state.tuned[key]={id:part.id,level:part.level};
+    if(keyValid(key)&&Object.hasOwn(state.levels,part?.id)&&(!fitted.has(key)||fitted.get(key)===part.id)&&
+       Number.isInteger(part.level)&&part.level>=2&&part.level<=5) {
+      state.levels[part.id]=Math.max(state.levels[part.id],part.level);
+    }
   }
   state.lastFlightId=keyValid(data.lastFlightId)?data.lastFlightId:null;
   state.lastResult=verifiedResult(data.lastResult??data.pendingResult,state.lastFlightId);
@@ -83,9 +88,8 @@ function verifiedResult(result,lastFlightId) {
 }
 
 function upgradePrice(id,level) {
-  const part=progressModels[id];
-  if(!part||level<1||level>=5) return Infinity;
-  return 5*Math.round(Math.max(25,Math.max(45,part.price)*[.55,.85,1.2,1.75][level-1])/5);
+  if(!Object.hasOwn(progressModels,id)||!Number.isInteger(level)||level<1||level>=5) return Infinity;
+  return 5*Math.round(Math.max(25,Math.max(45,progressModels[id].price)*[.55,.85,1.2,1.75][level-1])/5);
 }
 function buyPart(state,id) {
   const part=progressModels[id];
@@ -94,17 +98,11 @@ function buyPart(state,id) {
   state.levels[id]=1;
   return true;
 }
-function upgradeOwnedPart(state,part) {
-  if(!state.levels[part?.id]) return false;
-  const existing=Object.hasOwn(state.tuned,part.key)?state.tuned[part.key]:null;
-  if(existing&&existing.id!==part.id) return false;
-  const mounted=state.core.some(row=>[row,...row.sides,...(row.sparks??[])]
-    .some(item=>item?.key===part.key&&item.id===part.id));
-  if(!existing&&!mounted) return false;
-  const level=existing?.level??1, cost=upgradePrice(part.id,level);
+function upgradeOwnedPart(state,id) {
+  const level=state.levels[id], cost=upgradePrice(id,level);
   if(state.money<cost) return false;
   state.money-=cost;
-  state.tuned[part.key]={id:part.id,level:level+1};
+  state.levels[id]=level+1;
   return true;
 }
 

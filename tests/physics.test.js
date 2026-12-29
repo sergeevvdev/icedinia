@@ -54,13 +54,16 @@ test('flight distinguishes mass, tuning and balance, including four nozzles',()=
   const pair=build(starter,{2:['B01','B01']});
   const uneven=build(starter,{2:['B01']});
   assert(measure(stageGroups(pair,{}).flat()).stability>measure(stageGroups(uneven,{}).flat()).stability);
-  assert(simulate(pair,{},null,true).u>simulate(pair,{}).u);
+  assert(simulate(pair,{},true).u>simulate(pair,{}).u);
 
-  const row=build(starter,{},4), improved=row[3].sparks[1];
-  const f=makeFlight(row,{}, {[improved.key]:{id:'E01',level:2}});
+  const row=build(['N01','C01','F01','F03','F03','E01'],{},4);
+  const f=makeFlight(row,{E01:2,F03:2});
+  const parts=f.groups.flat();
+  assert.deepEqual(parts.filter(p=>p.id==='F03').map(p=>p.fuel),[48*1.12,48*1.12]);
+  assert.equal(parts.find(p=>p.id==='F01').fuel,20);
   stepFlight(f);
   assert.equal(f.flare.size,4);
-  assert.equal(f.groups[0].filter(p=>p.kind==='engine'&&p.thrust>6.6).length,1);
+  assert.equal(parts.filter(p=>p.kind==='engine'&&p.thrust>6.6).length,4);
 });
 
 test('acceleration tapers above 10 000 m/s without affecting braking',()=>{
@@ -99,21 +102,31 @@ test('five-second booster window and bounded module impulses',()=>{
   assert(flight.u>0&&Number.isFinite(flight.u));
 });
 
-test('normalization rebuilds a valid owned blueprint and preserves tuned instances',()=>{
+test('normalization rebuilds a valid blueprint and keeps the best legacy upgrade per owned model',()=>{
   const data=freshProgress();
   data.core=build(starter,{2:['B01','B01']},4);
   const expected=normalizedProgress(data);
   assert.deepEqual(expected.core,data.core);
   data.core[1].key=data.core[0].key;
   data.core[2].sides.push({id:'B01',key:'extra'});
-  data.tuned={ 'part-3':{id:'E01',level:5}, bad:{id:'B01',level:8} };
+  data.levels.F03=4;
+  data.tuned={
+    'part-3':{id:'E01',level:2}, 'engine-3-1':{id:'E01',level:3}, detached:{id:'E01',level:5},
+    'old-tank':{id:'F03',level:3}, 'side-2-0':{id:'F01',level:5},
+    bad:{id:'B01',level:8}, 'not-owned':{id:'F08',level:4},
+  };
   data.money=-50;
   const recovered=normalizedProgress(data);
   assert(coreValid(recovered.core));
   assert.equal(recovered.core.length,3);
   assert.equal(recovered.money,0);
-  assert.equal(recovered.tuned['part-3'].level,5);
-  assert(!recovered.tuned.bad);
+  assert.equal(recovered.levels.E01,5);
+  assert.equal(recovered.levels.F03,4);
+  assert.equal(recovered.levels.F01,1);
+  assert.equal(recovered.levels.B01,1);
+  assert(!Object.hasOwn(recovered.levels,'F08'));
+  assert(!Object.hasOwn(recovered,'tuned'));
+  assert.deepEqual(normalizedProgress(JSON.parse(JSON.stringify(recovered))),recovered);
   assert.equal(normalizedProgress({version:0}),null);
   assert(!coreValid(build(['N01','E01'])));
 });
@@ -147,16 +160,14 @@ test('purchase, one-time reward and continuation are consistent after saving',()
 
   assert(buyPart(restored,'F02'));
   assert.equal(buyPart(restored,'F02'),false);
-  const part={id:'E01',key:'new-engine'};
-  assert.equal(upgradeOwnedPart(restored,part),false);
-  assert(!restored.tuned[part.key]);
-  restored.core=build(starter);
-  restored.core.at(-1).key=part.key;
+  const coinBalance=restored.money;
+  assert.equal(upgradeOwnedPart(restored,'F03'),false);
+  assert.equal(restored.money,coinBalance);
   for(let i=2;i<=5;i++) {
-    assert(upgradeOwnedPart(restored,part));
-    assert.equal(restored.tuned[part.key].level,i);
+    assert(upgradeOwnedPart(restored,'E01'));
+    assert.equal(restored.levels.E01,i);
   }
-  assert.equal(upgradeOwnedPart(restored,part),false);
+  assert.equal(upgradeOwnedPart(restored,'E01'),false);
   assert(restored.money>=0);
 });
 

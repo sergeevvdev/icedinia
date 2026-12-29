@@ -10,6 +10,7 @@ const iconPaths = {
   gauge:'<path d="M3 18a9 9 0 1 1 18 0ZM12 14l4-5"/><circle cx="12" cy="14" r="1.3"/>',
   plus:'<path d="M12 5v14M5 12h14"/>',minus:'<path d="M5 12h14"/>',
   arrow:'<path d="M5 12h14m-5-5 5 5-5 5"/>',
+  up:'<path d="m5 15 7-7 7 7"/>',down:'<path d="m5 9 7 7 7-7"/>',
   center:'<path d="M3 8V3h5m8 0h5v5m0 8v5h-5m-8 0H3v-5"/><circle cx="12" cy="12" r="2"/>',
   undo:'<path d="M9 6l-5 5 5 5m-5-5h10a5 5 0 0 1 5 5v2"/>',
   clear:'<path d="m5 7 6-4 8 8-8 9H8l-5-5 6-7m0 0 7 7m-5 5h10"/>',
@@ -89,19 +90,7 @@ const mountByKey=(core,key)=>{
   }
   return null;
 };
-function partByKey(key) {
-  if(!key) return null;
-  const mounted=mountByKey(state.core,key)?.part;
-  const parked=state.tuned[key];
-  return mounted??(parked?{id:parked.id,key}:null);
-}
-const currentLevel=part=>levelOf(part,state.levels,state.tuned);
-function labelForPart(part) {
-  const name=models[part.id].name, mount=mountByKey(state.core,part.key);
-  if(!mount||part.id!=='E01') return name;
-  const row=state.core[mount.index];
-  return sparkCount(row)>1?name+' №'+(mount.where==='spark'?mount.slot+2:1):name;
-}
+const currentLevel=id=>levelOf(id,state.levels);
 function toast(message) {
   $('toast').textContent=message;
   $('toast').classList.add('show');
@@ -178,13 +167,13 @@ const engineGap=8;
 function sidePosition(p,w,h,side) {
   return {x:side?p.w/2+sideGap:-p.w/2-w-sideGap,y:p.y+(p.h-h)/2};
 }
-function geometry(core,levelFor=currentLevel) {
+function geometry(core,levels=state.levels) {
   const total=core.reduce((n,p)=>n+visualHeight(p.id),0)+Math.max(0,core.length-1)*verticalGap;
   let y=-total/2, stage=0;
   const pieces=[], axis=[];
   core.forEach((p,index)=>{
     const cluster=[p,...(p.sparks??[])];
-    const sizes=cluster.map(part=>visualSize(part.id,levelFor(part)));
+    const sizes=cluster.map(part=>visualSize(part.id,levelOf(part.id,levels)));
     const h=sizes[0][1];
     const span=sizes.reduce((width,[w])=>width+w,0)+(cluster.length-1)*engineGap;
     const main={id:p.id,key:p.key,anchor:p.key,index,side:null,x:-span/2,y,w:span,h,stage};
@@ -198,7 +187,7 @@ function geometry(core,levelFor=currentLevel) {
     });
     p.sides.forEach((instance,side)=>{
       if(!instance) return;
-      const [w,height]=visualSize(instance.id,levelFor(instance));
+      const [w,height]=visualSize(instance.id,levelOf(instance.id,levels));
       const scale=Math.min(1,h/height);
       pieces.push({id:instance.id,key:instance.key,anchor:p.key,index,side,stage,...sidePosition(main,w*scale,height*scale,side),w:w*scale,h:height*scale});
     });
@@ -207,9 +196,9 @@ function geometry(core,levelFor=currentLevel) {
   });
   return {pieces,axis,total,width:2*pieces.reduce((bound,p)=>Math.max(bound,-p.x,p.x+p.w),0)};
 }
-function matching(core,id,level) {
+function matching(core,id) {
   if(!id || countParts(core)>=campaign.limit) return [];
-  const kind=models[id].kind, [w,h]=visualSize(id,level), {axis}=geometry(core);
+  const kind=models[id].kind, [w,h]=visualSize(id,currentLevel(id)), {axis}=geometry(core);
   if(sideKinds.includes(kind)) {
     return axis.flatMap((p,index)=>{
       if(!sideHost(models[p.id].kind)) return [];
@@ -241,8 +230,8 @@ function withoutMove() {
   return core;
 }
 let ports=[];
-function validMounts(core,id,level=1) {
-  return matching(core,id,level).filter(port=>coreValid(mountedCore(core,port,id)));
+function validMounts(core,id) {
+  return matching(core,id).filter(port=>coreValid(mountedCore(core,port,id)));
 }
 function unavailablePart(id) {
   if(validMounts(state.core,id).length) return '';
@@ -254,35 +243,52 @@ function unavailablePart(id) {
   if(allParts(core).some(p=>p.id===id)) return 'Уже стоит';
   return 'Нет крепления';
 }
+const trayCategories=[
+  ['all','Все детали',null],['nose','Носы','N01'],['cabin','Кабины','C01'],['tank','Баки','F01'],
+  ['engine','Моторы','E01'],['boost','Бустеры','B01'],['fin','Крылья','S01'],['hull','Корпуса','H01'],
+  ['joint','Стыки','D01'],['module','Модули','U01'],
+];
+const trayCategoryArt=id=>id?'<span class="tray-category-art" aria-hidden="true">'+art(id)+'</span>':
+  '<span class="tray-category-art" aria-hidden="true">'+icon('box')+'</span>';
+const trayFilterToggle=$('tray-filters'), trayFilterGrid=$('tray-categories');
+trayFilterGrid.innerHTML=trayCategories.map(([kind,label,id])=>
+  '<button class="tray-filter clay clay-cream" data-tray-kind="'+kind+'" aria-pressed="false">'+
+  trayCategoryArt(id)+'<span>'+label+'</span></button>').join('');
+function showTrayFilters(open) {
+  trayFilterToggle.setAttribute('aria-expanded',String(open));
+}
+function renderTrayFilters() {
+  const [,label,id]=trayCategories.find(([kind])=>kind===trayKind);
+  trayFilterToggle.innerHTML=trayCategoryArt(id)+'<span>'+label+'</span>'+icon('down');
+  trayFilterToggle.setAttribute('aria-label','Категории деталей · '+label);
+  for(const button of trayFilterGrid.children) button.setAttribute('aria-pressed',String(button.dataset.trayKind===trayKind));
+}
 function refreshTray() {
-  const target=$('catalog'), over=target.scrollWidth-target.clientWidth;
-  document.querySelector('[data-action="tray-back"]').disabled=target.scrollLeft<2;
-  document.querySelector('[data-action="tray-next"]').disabled=over-target.scrollLeft<2;
+  const target=$('catalog'), over=target.scrollHeight-target.clientHeight;
+  document.querySelector('[data-action="tray-back"]').disabled=target.scrollTop<2;
+  document.querySelector('[data-action="tray-next"]').disabled=over-target.scrollTop<2;
 }
 function renderCatalog() {
-  const target=$('catalog'), left=target.scrollLeft;
-  const assembled=allParts(state.core), mounted=new Set(assembled.map(part=>part.key));
-  $('tray-category').innerHTML=categoryOptions(trayKind);
-  const owned=catalog.filter(p=>state.levels[p.id]).map(model=>({model,level:1,key:null}));
-  const stored=Object.entries(state.tuned).filter(([key,part])=>!mounted.has(key)&&models[part.id])
-    .map(([key,part])=>({model:models[part.id],level:part.level,key}));
+  const target=$('catalog'), scroll=target.scrollTop;
+  renderTrayFilters();
+  const owned=catalog.filter(p=>state.levels[p.id]&&(trayKind==='all'||trayKind===p.kind));
   const suggested=!choice?tutorialStep().part:null;
-  target.innerHTML=[...stored,...owned].filter(({model})=>trayKind==='all'||trayKind===model.kind).map(({model:p,level,key})=>{
-    const reason=unavailablePart(p.id);
-    const active=choice?.id===p.id&&!choice.move&&(choice.reserve??null)===key;
-    const guide=!key&&p.id===suggested&&!reason;
+  target.innerHTML=owned.map(p=>{
+    const reason=unavailablePart(p.id), level=currentLevel(p.id);
+    const active=choice?.id===p.id&&!choice.move;
+    const guide=p.id===suggested&&!reason;
     return '<button class="part-card'+(active?' active':guide?' suggested':'')+'" data-part="'+p.id+
-      '" '+(key?'data-stored="'+key+'" ':'')+'title="'+(reason||p.description)+'" '+(reason?'disabled aria-label="'+p.name+' · '+reason+'"':'')+'>'+
+      '" title="'+(reason||p.description)+'" '+(reason?'disabled aria-label="'+p.name+' · '+reason+'"':'')+'>'+
       (level>1?'<span class="level">ур. '+level+'</span>':'')+
       '<span class="mini">'+art(p.id,level)+'</span><b>'+p.name+'</b>'+
       (guide?'<span class="guide-tray-arrow" aria-hidden="true">↓</span>':'')+
       (reason?'<span class="part-unavailable">'+reason+'</span>':'')+'</button>';
-  }).join('');
-  target.scrollLeft=left;
+  }).join('')||'<p class="tray-empty">Пока пусто</p>';
+  target.scrollTop=scroll;
   const card=target.querySelector('.suggested');
   if(card) {
     const visible=target.getBoundingClientRect(), selected=card.getBoundingClientRect();
-    target.scrollLeft+=Math.min(0,selected.left-visible.left)+Math.max(0,selected.right-visible.right);
+    target.scrollTop+=Math.min(0,selected.top-visible.top)+Math.max(0,selected.bottom-visible.bottom);
   }
   refreshTray();
 }
@@ -324,7 +330,7 @@ function rocketCouplers({axis,pieces},excluded) {
 const couplerMarkup=links=>links.map(link=>'<i aria-hidden="true" class="rocket-coupler '+link.kind+'" style="'+rectangle(link)+'"></i>').join('');
 function previewLayout(core,port) {
   if(!port) return null;
-  const proposed=geometry(mountedCore(core,port,choice.id),part=>part.key===previewKey?choice.level:currentLevel(part));
+  const proposed=geometry(mountedCore(core,port,choice.id));
   const key=previewKey;
   return {geometry:proposed,key,sprite:proposed.pieces.find(p=>p.key===key)};
 }
@@ -340,7 +346,7 @@ function mountLabel(port) {
 }
 function renderBuild() {
   const core=withoutMove(), base=geometry(core), area=$('build-area');
-  ports=choice?validMounts(core,choice.id,choice.level):[];
+  ports=choice?validMounts(core,choice.id):[];
   // A single valid attachment can open its space immediately. At a junction
   // with several possible targets the position of each hitbox stays fixed.
   fixedPreview=ports.length===1?previewLayout(core,ports[0]):null;
@@ -357,7 +363,7 @@ function renderBuild() {
     const isNew=placed===p.key;
     const sparkle=isNew?'<span class="snap-stars" aria-hidden="true"><i></i><i></i><i></i></span>':'';
     return '<button class="piece'+(isNew?' placed':'')+'" data-piece="'+p.key+'" data-side="'+(p.side??'')+
-      '" data-engine="'+(p.engine??'')+'" data-build-key="'+p.key+'" aria-label="'+models[p.id].name+'" aria-haspopup="dialog" style="'+pieceStyle(p)+'">'+art(p.id,currentLevel(p),p.side===0)+sparkle+'</button>';
+      '" data-engine="'+(p.engine??'')+'" data-build-key="'+p.key+'" aria-label="'+models[p.id].name+'" aria-haspopup="dialog" style="'+pieceStyle(p)+'">'+art(p.id,currentLevel(p.id),p.side===0)+sparkle+'</button>';
   }).join('');
   $('assembly').innerHTML='<div id="construction-pieces">'+markup+'</div><div id="construction-joiners"></div>'+
     ports.map((port,index)=>{
@@ -367,7 +373,7 @@ function renderBuild() {
         (index===0&&state.tutorial?' guide-port':'');
       const marker=index===0&&state.tutorial?'<span class="guide-port-arrow" aria-hidden="true">↓</span>':'';
       return '<button class="'+classes+'" data-port="'+index+'" aria-label="'+models[choice.id].name+' · '+mountLabel(port)+'" style="'+zonePosition(rect)+'">'+
-        '<span class="drop-shaped">'+((sprite||port.kind!=='between')?art(choice.id,choice.level,port.side===0):'<span class="seam-guide"></span>')+'</span>'+marker+'</button>';
+        '<span class="drop-shaped">'+((sprite||port.kind!=='between')?art(choice.id,currentLevel(choice.id),port.side===0):'<span class="seam-guide"></span>')+'</span>'+marker+'</button>';
     }).join('')+'<div class="placement-ghost" id="placement-ghost" hidden></div>';
   placed=null;
   previewPort=null;
@@ -397,7 +403,7 @@ function highlightPort(index) {
   if(proposal) {
     const p=proposal.sprite;
     ghost.style.cssText=rectangle(p);
-    ghost.innerHTML=art(choice.id,choice.level,p.side===0);
+    ghost.innerHTML=art(choice.id,currentLevel(choice.id),p.side===0);
   }
 }
 const metricConfig=[
@@ -417,7 +423,7 @@ function score(metric,key,scale) {
 function tutorialStep() {
   if(!state.tutorial||readOnly) return {};
   const core=state.core;
-  const hasEngine=stageGroups(core,state.levels,state.tuned)
+  const hasEngine=stageGroups(core,state.levels)
     .some(stage=>stage.some(part=>part.kind==='tank')&&stage.some(part=>part.kind==='engine'));
   if(hasEngine) return {phase:'launch',text:'Ракета готова! Нажми «На старт!»'};
   const kindOrder=core.length?['cabin','tank','engine']:['nose'];
@@ -434,7 +440,7 @@ function tutorialStep() {
 function engineHint() {
   if(!state.core.length) return 'Поставь деталь на верстак.';
   if(!coreValid(state.core)) return 'Проверь, как соединены детали.';
-  const group=stageGroups(state.core,state.levels,state.tuned);
+  const group=stageGroups(state.core,state.levels);
   if(!group.flat().some(p=>p.kind==='tank')) return 'Поставь бак.';
   if(!group.some(parts=>parts.some(p=>p.kind==='tank')&&parts.some(p=>p.kind==='engine'))) return 'Поставь двигатель под баком.';
   return 'Нажми на деталь, чтобы улучшить её.';
@@ -452,7 +458,8 @@ function renderHint() {
     picture.innerHTML=mark==='launch'?'<span class="clay-icon launch-icon"></span>':
       mark==='attach'?icon('center'):mark==='tray'||mark==='category'?icon('box'):'';
   }
-  $('tray-category').classList.toggle('guided-category',mark==='category');
+  trayFilterToggle.classList.toggle('guided-category',mark==='category');
+  trayFilterGrid.firstElementChild.classList.toggle('guided-category',mark==='category');
   $('launch').classList.toggle('guided-launch',!choice&&!notice&&step.phase==='launch');
 }
 function renderInfo() {
@@ -473,7 +480,7 @@ function renderInfo() {
   $('developer-badge').hidden=!developer;
 }
 function rocketMeters() {
-  const metrics=measure(stageGroups(state.core,state.levels,state.tuned).flat());
+  const metrics=measure(stageGroups(state.core,state.levels).flat());
   return metricConfig.map(([key,label,mark,scale,tip])=>{
     const amount=score(metrics,key,scale);
     return '<div class="rocket-metric" data-metric="'+mark+'" title="'+tip+'">'+metricIcon(mark)+
@@ -501,11 +508,10 @@ function upgradeStats(model,level) {
     '<div><span class="metric-label">'+label+'</span><div class="metric-numbers"><b>'+short(key,current[key])+'</b>'+
     (level<5?'<span class="metric-arrow">→</span><strong>'+short(key,next[key])+'</strong>':'')+'</div></div></div>').join('');
 }
-function inspectPart(targetKey,justImproved=false) {
-  const part=partByKey(targetKey);
-  const model=part&&models[part.id];
-  if(!model) return;
-  const id=part.id, level=currentLevel(part), cost=costFor(id,level);
+function inspectPart(id,targetKey='',justImproved=false) {
+  const model=models[id], level=state.levels[id];
+  if(!model||!level) return;
+  const cost=costFor(id,level);
   const bars=rocketMeters();
   const comparison='<div class="upgrade-comparison'+(justImproved?' upgraded-now':'')+(level===5?' maxed':'')+'">'+
     '<div class="upgrade-display current"><span class="mini">'+art(id,level)+'</span><b>Уровень '+level+'</b></div>'+
@@ -513,11 +519,12 @@ function inspectPart(targetKey,justImproved=false) {
     '<b>Уровень '+(level+1)+'</b></div>')+'</div>';
   const short=cost-state.money;
   const purchase=level===5?'<button class="clay clay-cream upgrade-confirm" disabled>Максимальный уровень</button>':
-    '<button class="clay clay-green upgrade-confirm" data-upgrade="'+targetKey+'" '+(short>0||readOnly?'disabled title="Цена · '+cost+' монет"':'')+'>'+
-    (short>0?'Не хватает '+short:'Улучшить · '+cost)+' '+currency+'</button>';
-  modal(labelForPart(part),comparison+'<p class="part-purpose">'+model.description+'</p>'+'<div class="upgrade-metrics">'+upgradeStats(model,level)+'</div>'+
+    '<button class="clay clay-green upgrade-confirm" data-upgrade="'+id+'" '+(short>0||readOnly?'disabled title="Цена · '+cost+' монет"':'')+'>'+
+    (short>0?'Не хватает '+short:'Улучшить модель · '+cost)+' '+currency+'</button>';
+  modal(model.name,comparison+'<p class="part-purpose">'+model.description+'</p>'+'<div class="upgrade-metrics">'+upgradeStats(model,level)+'</div>'+
     '<section class="rocket-metrics" aria-labelledby="rocket-metrics-title"><h3 id="rocket-metrics-title">Вся ракета</h3>'+
-    '<div class="rocket-metric-grid">'+bars+'</div></section><div class="upgrade-buy">'+purchase+'</div>','inspect');
+    '<div class="rocket-metric-grid">'+bars+'</div></section><div class="upgrade-buy">'+purchase+
+    '<small>Для всех таких деталей</small></div>','inspect');
   $('modal').dataset.inspectKey=targetKey;
   if(justImproved) ($('modal').querySelector('[data-upgrade]:not(:disabled)')??$('modal').querySelector('[data-action="close"]')).focus();
 }
@@ -533,20 +540,19 @@ function commit(next) {
   effect('click');
   render();
 }
-function choose(id,move=null,reserve=null) {
-  if(readOnly) return;
+function choose(id,move=null) {
+  if(readOnly||!state.levels[id]) return;
   const reason=!move&&unavailablePart(id);
   if(reason) {report(reason);return;}
-  const part=partByKey(move?.key??reserve);
-  choice={id,move,reserve,level:part?currentLevel(part):1};
+  choice={id,move};
   notice='';
   renderCatalog();renderBuild();renderInfo();renderHint();
 }
 function place(port) {
   if(!port||!choice) return;
-  const next=withoutMove(), {id,move,reserve}=choice;
+  const next=withoutMove(), {id,move}=choice;
   const mount=move&&mountByKey(state.core,move.key);
-  const source=mount?.part??partByKey(reserve);
+  const source=mount?.part;
   const part=source?(mount?.where==='core'&&sparkCount(source)===1?clone(source):{id,key:source.key}):{id,key:idFor()};
   putPart(next,port,part);
   if(!coreValid(next)||countParts(next)>campaign.limit) return report('Попробуй другую область.');
@@ -577,28 +583,6 @@ function categoryOptions(selected) {
   return [['all','Все детали'],...Object.entries(kinds)].map(([id,name])=>
     '<option value="'+id+'" '+(selected===id?'selected':'')+'>'+name+'</option>').join('');
 }
-function upgradeOptions(id) {
-  const fitted=allParts(state.core);
-  const mounted=new Set(fitted.map(part=>part.key));
-  const parked=Object.entries(state.tuned).filter(([key,part])=>part.id===id&&!mounted.has(key)).map(([key])=>({id,key}));
-  return [...fitted.filter(part=>part.id===id),...parked].map(part=>{
-    const level=currentLevel(part);
-    return {part,level,cost:costFor(id,level)};
-  });
-}
-function inspectFromShop(id) {
-  const options=upgradeOptions(id);
-  const available=options.filter(option=>option.cost<=state.money);
-  if(readOnly||!available.length) return;
-  if(available.length===1) return inspectPart(available[0].part.key);
-  const choices=available.map(option=>{
-    const {part,level,cost}=option;
-    const location=mountByKey(state.core,part.key)?'На ракете':'В лотке';
-    return '<button class="clay clay-cream" data-inspect="'+part.key+'">'+location+' №'+(options.indexOf(option)+1)+
-      ' · уровень '+level+' · '+cost+' '+currency+'</button>';
-  }).join('');
-  modal(models[id].name,'<div class="modal-actions">'+choices+'</div>','pick-upgrade');
-}
 function shop(restore) {
   const scrolled=restore?$('modal').scrollTop:0;
   const group=p=>state.levels[p.id]?'owned':state.record<p.unlock?'locked':'buy';
@@ -615,14 +599,13 @@ function shop(restore) {
     const label=owned?'К детали':hidden?'Секретная деталь':locked?'Рубеж · '+route[p.zone].name:short?'Не хватает '+(p.price-state.money)+' '+currency:'Взять за '+p.price+' '+currency;
     const attribute=owned?'data-show-part="'+p.id+'"':'data-buy="'+p.id+'"';
     const unavailable=!owned&&(locked||short||readOnly)?' disabled':'';
-    const options=owned?upgradeOptions(p.id):[];
-    const cost=Math.min(...options.map(option=>option.cost));
+    const cost=costFor(p.id,owned);
     const canTune=owned&&!readOnly&&cost<=state.money;
-    const upgradeLabel=canTune?'Улучшить':!options.length?'Сначала поставь деталь':!Number.isFinite(cost)?'Максимальный уровень':
+    const upgradeLabel=canTune?'Улучшить':!Number.isFinite(cost)?'Максимальный уровень':
       readOnly?'Улучшить':'Не хватает '+(cost-state.money)+' '+currency;
     return '<article class="shop-card '+group(p)+'" data-model="'+p.id+'"><div class="shelf-art"><span class="mini '+(hidden?'mystery':'')+'">'+
-      (hidden?'<b aria-hidden="true">?</b>':art(p.id,1))+'</span></div><h3>'+(hidden?'Секрет':p.name)+'</h3>'+
-      '<span class="part-category">'+kinds[p.kind]+'</span><p>'+(hidden?secretClues[p.id]:p.description)+'</p>'+
+      (hidden?'<b aria-hidden="true">?</b>':art(p.id,owned??1))+'</span></div><h3>'+(hidden?'Секрет':p.name)+'</h3>'+
+      '<span class="part-category">'+kinds[p.kind]+(owned>1?' · ур. '+owned:'')+'</span><p>'+(hidden?secretClues[p.id]:p.description)+'</p>'+
       '<button class="clay '+(owned?'clay-cream':locked?'clay-lilac':'clay-green')+'" '+attribute+unavailable+'>'+label+'</button>'+
       (owned?'<button class="clay clay-cream" data-shop-inspect="'+p.id+'" '+(canTune?'':'disabled')+'>'+upgradeLabel+'</button>':'')+'</article>';
   }).join('')+'</div>';
@@ -710,9 +693,9 @@ function closeModal() {
 function launch() {
   if(!state.core.length||!coreValid(state.core)||attempt||readOnly) return;
   const core=clone(state.core);
-  const levels=clone(state.levels), tuned=clone(state.tuned);
-  const sim=makeFlight(core,levels,tuned);
-  attempt={id:idFor(),core,levels,tuned,sim,visuals:new FlightVisuals(),motor:startMotor(),elapsed:-campaign.countdown,accumulator:0,stamp:null,paused:false,count:campaign.countdown+1,
+  const levels={...state.levels};
+  const sim=makeFlight(core,levels);
+  attempt={id:idFor(),core,levels,sim,visuals:new FlightVisuals(),motor:startMotor(),elapsed:-campaign.countdown,accumulator:0,stamp:null,paused:false,count:campaign.countdown+1,
     falling:0,old:state.record,zone:0,wide:false};
   if($('modal').open) $('modal').close();
   mode='';$('flight').hidden=false;
@@ -770,10 +753,10 @@ function stopMotor(a) {
   motor.source.onended=()=>{motor.source.disconnect();motor.tone.disconnect();motor.volume.disconnect();};
 }
 function createFlightRocket(a) {
-  const layout=geometry(a.core,part=>levelOf(part,a.levels,a.tuned));
+  const layout=geometry(a.core,a.levels);
   const {pieces,total,width}=layout, links=rocketCouplers(layout), element=$('f-rocket');
   element.innerHTML=couplerMarkup(links)+pieces.map(p=>'<div class="piece" style="'+pieceStyle(p)+'">'+
-    art(p.id,levelOf(p,a.levels,a.tuned),p.side===0)+(models[p.id].kind==='tank'?'<span hidden class="empty-tank" aria-label="Бак пуст">∅</span>':'')+'</div>').join('');
+    art(p.id,levelOf(p.id,a.levels),p.side===0)+(models[p.id].kind==='tank'?'<span hidden class="empty-tank" aria-label="Бак пуст">∅</span>':'')+'</div>').join('');
   return {total,width,dropCount:0,links:links.map((link,i)=>({...link,element:element.children[i]})),
     pieces:pieces.map((p,i)=>({...p,element:element.children[links.length+i]}))};
 }
@@ -904,7 +887,7 @@ function startFinale(rocket) {
   const layout=geometry(rocket), {pieces,total,width}=layout;
   const zoom=Math.min(.63,168/Math.max(1,total),150/Math.max(1,width));
   const ship=couplerMarkup(rocketCouplers(layout))+pieces.map(p=>'<span class="piece" style="'+pieceStyle(p)+'">'+
-    art(p.id,currentLevel(p),p.side===0)+'</span>').join('');
+    art(p.id,currentLevel(p.id),p.side===0)+'</span>').join('');
   const colors=['#ffd86b','#ff9fc6','#8eeddd','#b6cbff','#fff3bd'];
   const celebration=Array.from({length:34},(_,i)=>
     '<i style="--dx:'+(i*79%960-480)+'px;--dy:'+(-85-(i*41%220))+'px;--spin:'+(i*133%600-300)+'deg;'+
@@ -931,7 +914,7 @@ function finishFinale() {
 function results() {
   const {sim,id,core}=attempt;
   stopMotor(attempt);
-  const parts=stageGroups(core,attempt.levels,attempt.tuned).flat();
+  const parts=stageGroups(core,attempt.levels).flat();
   const asymmetry=Math.abs(parts.reduce((moment,part)=>moment+part.mass*part.side,0))>.01;
   const result=settleFlight(state,{id,distance:sim.u,failed:sim.failed,mass:measure(parts).mass,asymmetry,
     boosters:parts.some(part=>part.kind==='boost'),drops:sim.drops.length});
@@ -998,35 +981,44 @@ function returnHome() {
 document.addEventListener('click',event=>{
   if(suppressClick) return;
   if(!audioStarted&&event.isTrusted) {audioStarted=true;syncAudio();}
+  if(!event.target.closest('.tool-tray')) showTrayFilters(false);
   const button=event.target.closest('button');
   if(!button||button.disabled) return;
   if(event.isTrusted&&event.pointerType==='touch'&&lastTouchTap?.button===button) {
     if(lastTouchTap.sent) return;
     lastTouchTap.received=true;
   }
-  const {action,part,stored,piece,port,upgrade,buy,flight,stop,showPart,shopInspect,inspect,devPreset,filter:nextFilter}=button.dataset;
+  const {action,part,piece,port,upgrade,buy,flight,stop,showPart,shopInspect,devPreset,trayKind:nextKind,filter:nextFilter}=button.dataset;
   if(devPreset) {useDeveloperPreset(devPreset);return;}
   if(stop!=null) {selectStop(Number(stop));return;}
-  if(shopInspect) {inspectFromShop(shopInspect);return;}
-  if(inspect) {inspectPart(inspect);return;}
+  if(shopInspect) {inspectPart(shopInspect);return;}
   if(showPart) {
     trayKind='all';closeModal();choose(showPart);
     $('catalog').querySelector('[data-part="'+showPart+'"]')?.scrollIntoView({block:'nearest',inline:'nearest'});
     return;
   }
   if(nextFilter) {filter=nextFilter;shop(false);return;}
-  if(part) {choose(part,null,stored);if(event.detail===0) $('assembly').querySelector('[data-port]')?.focus();return;}
+  if(nextKind) {
+    const wasOpen=trayFilterToggle.getAttribute('aria-expanded')==='true';
+    trayKind=nextKind;
+    showTrayFilters(false);
+    $('catalog').scrollTop=0;
+    renderCatalog();renderHint();
+    if(wasOpen) trayFilterToggle.focus({preventScroll:true});
+    return;
+  }
+  if(part) {choose(part);if(event.detail===0) $('assembly').querySelector('[data-port]')?.focus();return;}
   if(piece) {
     if(choice) {choice=null;notice='';render();}
-    inspectPart(piece);
+    const mounted=mountByKey(state.core,piece)?.part;
+    if(mounted) inspectPart(mounted.id,piece);
     return;
   }
   if(port!=null) {place(ports[Number(port)]);if(event.detail===0) $('catalog').querySelector('button:not(:disabled)')?.focus();return;}
   if(upgrade) {
     if(event.detail>1) return;
-    const target=partByKey(upgrade);
-    if(!readOnly&&upgradeOwnedPart(state,target)) {
-      save();render();effect('reward');inspectPart(target.key,true);
+    if(!readOnly&&upgradeOwnedPart(state,upgrade)) {
+      save();render();effect('reward');inspectPart(upgrade,$('modal').dataset.inspectKey,true);
     }
     return;
   }
@@ -1046,18 +1038,23 @@ document.addEventListener('click',event=>{
     case 'home': closeModal(); break;
     case 'shop':filter='all';shopKind='all';shop();break;
     case 'map':mapStop=campaign.thresholds.filter(value=>value<=state.record).length;mapView();break;
-    case 'tray-back':case 'tray-next':$('catalog').scrollBy({left:(action==='tray-next'?1:-1)*220,behavior:'smooth'});break;
+    case 'tray-filters':showTrayFilters(trayFilterToggle.getAttribute('aria-expanded')!=='true');break;
+    case 'tray-back':case 'tray-next': {
+      const tray=$('catalog'), direction=action==='tray-next'?1:-1;
+      tray.scrollBy({top:direction*Math.max(95,tray.clientHeight-32),behavior:reducedMotion()?'instant':'smooth'});
+      break;
+    }
     case 'sound':settings();break;
     case 'dev-enter':enterDeveloper();break;
     case 'dev-panel':developerPanel();break;
     case 'dev-exit':exitDeveloper();break;
     case 'dev-coins':if(developer){state.money+=10000;renderInfo();toast('Добавлено 10 000 монет');}break;
     case 'dev-unlock':if(developer){
-      for(const model of catalog) state.levels[model.id]=1;
+      for(const model of catalog) state.levels[model.id]??=1;
       render();toast('Все 50 деталей в лотке');
     }break;
     case 'dev-levels':if(developer){
-      for(const part of allParts(state.core)) state.tuned[part.key]={id:part.id,level:5};
+      for(const part of allParts(state.core)) state.levels[part.id]=5;
       render();toast('Вся сборка на пятом уровне');
     }break;
     case 'dev-reset':if(developer){
@@ -1107,6 +1104,10 @@ document.addEventListener('keydown',event=>{
   }
   if(event.key!=='Escape') return;
   if(attempt) pause();
+  else if(trayFilterToggle.getAttribute('aria-expanded')==='true') {
+    showTrayFilters(false);
+    trayFilterToggle.focus({preventScroll:true});
+  }
   else if(dragging?.carrier) finishPointer({pointerId:dragging.pointer},true);
   else if(choice) {choice=null;notice='';render();}
 });
@@ -1143,24 +1144,26 @@ document.addEventListener('pointerdown',event=>{
   }
   const source=event.target.closest('[data-part],[data-piece]');
   if(readOnly||!source || source.disabled || event.button!==0 || !event.isPrimary || attempt) return;
-  const {part,piece,stored}=source.dataset;
-  const mounted=partByKey(piece), saved=partByKey(stored);
+  const {part,piece}=source.dataset;
+  const mounted=piece&&mountByKey(state.core,piece)?.part;
   const id=part??mounted?.id;
   if(!id) return;
-  dragging={pointer:event.pointerId,x:event.clientX,y:event.clientY,id,level:mounted||saved?currentLevel(mounted??saved):1,
-    move:mounted?{key:mounted.key}:null,reserve:stored,carrier:null,origin:mounted?source.getBoundingClientRect():null};
+  dragging={pointer:event.pointerId,x:event.clientX,y:event.clientY,id,
+    move:mounted?{key:mounted.key}:null,panTray:Boolean(part)&&event.pointerType==='touch',
+    carrier:null,origin:mounted?source.getBoundingClientRect():null};
 });
 document.addEventListener('pointermove',event=>{
   if(dragging?.pointer!==event.pointerId) return;
   const {clientX:x,clientY:y}=event;
   if(!dragging.carrier) {
-    if(Math.hypot(x-dragging.x,y-dragging.y)<7) return;
+    const dx=x-dragging.x, dy=y-dragging.y;
+    if(Math.hypot(dx,dy)<7||(dragging.panTray&&Math.abs(dx)<Math.abs(dy))) return;
     $('app').setPointerCapture(event.pointerId);
-    choose(dragging.id,dragging.move,dragging.reserve);
-    const [w,h]=visualSize(dragging.id,dragging.level);
+    choose(dragging.id,dragging.move);
+    const level=currentLevel(dragging.id), [w,h]=visualSize(dragging.id,level);
     const badge=document.createElement('span');
     badge.className='drag-carrier';badge.style.width=w*.77+'px';badge.style.height=h*.77+'px';
-    badge.innerHTML=art(dragging.id,dragging.level);
+    badge.innerHTML=art(dragging.id,level);
     if(dragging.move) {
       const bounds={left:dragging.origin.left,right:dragging.origin.right,top:dragging.origin.top,bottom:dragging.origin.bottom};
       for(const node of $('assembly').querySelectorAll('[data-piece],[data-port]')) {
@@ -1247,15 +1250,9 @@ document.addEventListener('change',event=>{
     const stop=route[Number(event.target.value)];
     if(stop) {
       state.record=stop.u;state.freeMode=stop===route.at(-1);
-      if(state.freeMode) state.levels.E09=1;
+      if(state.freeMode) state.levels.E09??=1;
       renderInfo();
     }
-  }
-  if(event.target.id==='tray-category') {
-    trayKind=event.target.value;
-    $('catalog').scrollLeft=0;
-    renderCatalog();
-    renderHint();
   }
   if(event.target.id==='shop-category') {
     shopKind=event.target.value;shop(false);$('shop-category').focus();

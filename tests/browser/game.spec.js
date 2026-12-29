@@ -83,37 +83,49 @@ test('the vertical recap compares the last two flights independently of the reco
   expect((await current.boundingBox()).y).toBeGreaterThan((await past.boundingBox()).y);
 });
 
-test('per-instance upgrade, drag to detach and undo',async({page})=>{
+test('a tank model upgrades every copy and keeps its level after detaching and reloading',async({page})=>{
   const progress=freshProgress();
-  progress.core=build(starter);
-  progress.money=40;
+  progress.core=build(['N01','C01','F01','F03','F03','E01']);
+  progress.levels.F03=1;
+  progress.money=100;
   await seed(page,progress);
   await page.goto('/');
-  const engines=page.locator('#assembly').getByRole('button',{name:'Искра',exact:true});
-  await page.locator('#catalog [data-part="E01"]').click();
-  await page.getByRole('button',{name:'Искра · Рядом с двигателем'}).click();
-  const upgraded=engines.last();
-  const key=await upgraded.getAttribute('data-build-key');
-  await upgraded.click();
+  const workshop=page.locator('#assembly');
+  const soda=workshop.getByRole('button',{name:'Космолимонад',exact:true});
+  const drop=workshop.getByRole('button',{name:'Капля',exact:true});
+  const tray=page.locator('#catalog [data-part="F03"]');
+  await soda.last().click();
   const inspection=page.getByRole('dialog');
-  await expect(inspection.getByRole('heading',{name:'Искра №2'})).toBeVisible();
+  await expect(inspection.getByRole('heading',{name:'Космолимонад'})).toBeVisible();
   await expect(inspection.getByRole('meter')).toHaveCount(5);
-  await inspection.getByRole('button',{name:/Улучшить/}).click();
+  await inspection.getByRole('button',{name:/Улучшить модель/}).click();
   await expect(inspection.locator('.upgrade-display.current')).toHaveText('Уровень 2');
   await action(page,'close').click();
-  await expect(page.locator('#coins')).toHaveText('15');
-  const box=await upgraded.boundingBox();
+  await expect(page.locator('#coins')).toHaveText('30');
+  for(const copy of await soda.all()) await expect(copy.locator('.sprite')).toHaveAttribute('style',/--asset-f03-2\b/);
+  await expect(drop.locator('.sprite')).toHaveAttribute('style',/--asset-tank\b/);
+  const box=await soda.last().boundingBox();
   await page.mouse.move(box.x+box.width/2,box.y+box.height/2);
   await page.mouse.down();
   await page.mouse.move(1100,360,{steps:8});
   await expect(page.locator('.drag-carrier.detaching')).toBeVisible();
   await page.mouse.up();
-  await expect(engines).toHaveCount(1);
-  await expect(page.locator('#catalog [data-stored="'+key+'"]')).toContainText('ур. 2');
+  await expect(soda).toHaveCount(1);
+  await expect(tray).toHaveCount(1);
+  await expect(tray).toContainText('ур. 2');
   await action(page,'undo').click();
-  await expect(engines).toHaveCount(2);
-  await engines.first().click();
-  await expect(inspection.locator('.upgrade-display.current')).toHaveText('Уровень 1');
+  await expect(soda).toHaveCount(2);
+  await soda.last().press('Delete');
+  await soda.first().press('Delete');
+  await expect(soda).toHaveCount(0);
+  await page.reload();
+  await expect(tray).toContainText('ур. 2');
+  await tray.click();
+  await workshop.getByRole('button',{name:'Космолимонад · Между деталями'}).first().click();
+  await expect(soda).toHaveCount(1);
+  await expect(soda.locator('.sprite')).toHaveAttribute('style',/--asset-f03-2\b/);
+  await soda.click();
+  await expect(inspection.locator('.upgrade-display.current')).toHaveText('Уровень 2');
 });
 
 test('all route stops, shop purchase, audio preferences and tab protection',async({page,context})=>{
@@ -153,7 +165,7 @@ test('first Ldinia flight settles the finale once and restores the blueprint',as
   progress.core=build(['N01','C01','F07','E07','D02','F08','E08']);
   for(const part of progress.core) {
     progress.levels[part.id]=1;
-    if(['F08','E08','E07'].includes(part.id)) progress.tuned[part.key]={id:part.id,level:part.id==='E07'?3:2};
+    if(['F08','E08','E07'].includes(part.id)) progress.levels[part.id]=part.id==='E07'?3:2;
   }
   progress.record=712;
   progress.audio.muted=true;
@@ -276,7 +288,7 @@ test('developer controls test the campaign without writing into its save',async(
   expect(await browserSave(page)).toEqual(before);
 });
 
-test('shop disables locked purchases and only opens an upgrade for a real instance',async({page})=>{
+test('shop disables locked purchases and can upgrade an owned model in the tray',async({page})=>{
   const progress=freshProgress();
   progress.core=build(starter);
   progress.record=8;
@@ -293,15 +305,18 @@ test('shop disables locked purchases and only opens an upgrade for a real instan
   await expect(page.locator('[data-buy="E09"]')).toBeDisabled();
 
   const unplaced=page.locator('[data-shop-inspect="B01"]');
-  await expect(unplaced).toBeDisabled();
-  await expect(unplaced).toContainText('Сначала поставь деталь');
-  await page.locator('[data-shop-inspect="E01"]').click();
-  await page.locator('[data-upgrade="part-3"]').click();
+  await expect(unplaced).toBeEnabled();
+  await unplaced.click();
+  await page.locator('[data-upgrade="B01"]').click();
   await expect(page.getByRole('dialog')).toContainText('Уровень 2');
-  await expect(page.locator('[data-upgrade="part-3"]')).toBeDisabled();
+  await expect(page.locator('[data-upgrade="B01"]')).toBeDisabled();
+  await action(page,'close').click();
+  await action(page,'shop').click();
+  await expect(page.locator('[data-model="B01"] .part-category')).toContainText('ур. 2');
   const progressAfter=await browserSave(page);
   expect(progressAfter.money).toBe(5);
-  expect(progressAfter.tuned).toEqual({'part-3':{id:'E01',level:2}});
+  expect(progressAfter.levels.B01).toBe(2);
+  expect(progressAfter.levels.E01).toBe(1);
 });
 
 test('all 250 part and upgrade sprites decode at high density',async({browser})=>{
@@ -345,10 +360,11 @@ test('the animated guide points to the tray, the mount and launch in order',asyn
   const hint=page.locator('#hint');
   await expect(hint).toHaveAttribute('data-phase','tray');
   await expect(page.locator('[data-part="N01"] .guide-tray-arrow')).toHaveCSS('animation-name','guide-point');
-  await page.locator('#tray-category').selectOption('tank');
+  await page.getByRole('button',{name:'Баки',exact:true}).click();
   await expect(hint).toHaveAttribute('data-phase','category');
-  await expect(page.locator('#tray-category')).toHaveClass(/guided-category/);
-  await page.locator('#tray-category').selectOption('all');
+  const all=page.getByRole('button',{name:'Все детали',exact:true});
+  await expect(all).toHaveClass(/guided-category/);
+  await all.click();
   await expect(hint).toHaveAttribute('data-phase','tray');
   for(const id of starter) {
     await expect(page.locator('[data-part="'+id+'"]')).toHaveClass(/suggested/);
@@ -380,12 +396,68 @@ test('the animated guide points to the tray, the mount and launch in order',asyn
   await expect(action(page,'launch')).not.toHaveClass(/guided-launch/);
 });
 
+test.describe('touch workshop',()=>{
+  test.use({hasTouch:true,viewport:{width:360,height:740}});
+
+  test('the side tray scrolls by touch and filters with large buttons',async({page})=>{
+    const progress=freshProgress();
+    progress.tutorial=false;
+    progress.core=build(starter);
+    for(let i=2;i<=8;i++) progress.levels['F0'+i]=1;
+    await seed(page,progress);
+    await page.goto('/');
+
+    const shelf=page.getByRole('complementary',{name:'Лоток деталей'});
+    const catalog=page.locator('#catalog');
+    const rocket=page.locator('#build-area');
+    const shelfBox=await shelf.boundingBox(), rocketBox=await rocket.boundingBox();
+    expect(shelfBox.x+shelfBox.width).toBeLessThan(rocketBox.x);
+    const card=await catalog.locator('[data-part="N01"]').boundingBox();
+    expect(card.width).toBeGreaterThan(90);
+    expect(card.height).toBeGreaterThan(95);
+
+    const position=()=>catalog.evaluate(element=>element.scrollTop);
+    const next=shelf.getByRole('button',{name:'Следующие детали'});
+    const back=shelf.getByRole('button',{name:'Предыдущие детали'});
+    await expect(next).toBeEnabled();
+    await next.tap();
+    await expect.poll(position).toBeGreaterThan(90);
+    await back.tap();
+    await expect.poll(position).toBe(0);
+
+    const list=await catalog.boundingBox();
+    const cdp=await page.context().newCDPSession(page);
+    const touch=(type,y)=>cdp.send('Input.dispatchTouchEvent',{type,
+      touchPoints:y==null?[]:[{x:Math.round(list.x+list.width/2),y:Math.round(y)}]});
+    const start=list.y+list.height*.73;
+    await touch('touchStart',start);
+    for(let step=1;step<=5;step++) await touch('touchMove',start-step*15);
+    await touch('touchEnd');
+    await expect.poll(position).toBeGreaterThan(20);
+    await expect(page.locator('.drag-carrier')).toHaveCount(0);
+
+    const filter=page.locator('#tray-filters');
+    await filter.tap();
+    const tanks=page.getByRole('button',{name:'Баки',exact:true});
+    const target=await tanks.boundingBox();
+    expect(target.width).toBeGreaterThanOrEqual(44);
+    expect(target.height).toBeGreaterThanOrEqual(44);
+    await tanks.tap();
+    await expect(filter).toHaveAttribute('aria-expanded','false');
+    await expect(filter).toContainText('Баки');
+    await expect(catalog.locator('[data-part]')).toHaveCount(8);
+    await expect(catalog.locator('[data-part="E01"]')).toHaveCount(0);
+    await catalog.locator('[data-part="F01"]').tap();
+    await expect(rocket.locator('[data-port]').first()).toBeVisible();
+  });
+});
+
 test('the tall soda tank and its couplers carry over from workshop to flight',async({page})=>{
   const progress=freshProgress();
   progress.tutorial=false;
   progress.core=build(['N03','C02','F03','E01'],{2:['B02']},4);
   for(const id of ['N03','C02','F03','B02']) progress.levels[id]=1;
-  progress.tuned['engine-3-1']={id:'E01',level:4};
+  progress.tuned={'engine-3-1':{id:'E01',level:4}};
   await seed(page,progress);
   await page.goto('/');
   await expect(page.locator('#assembly [data-build-key]')).toHaveCount(8);

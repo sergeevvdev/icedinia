@@ -20,12 +20,12 @@ const sideInstance=(piece,index)=>{
   const side=piece.sides?.[index];
   return typeof side==='string'?{id:side,key:piece.key+'-'+index}:side;
 };
-const levelOf=(part,levels,tuned)=>tuned==null?levels[part.id]:(tuned[part.key]?.level??1);
-function stageGroups(core, levels, tuned) {
+const levelOf=(id,levels)=>levels[id]??1;
+function stageGroups(core, levels) {
   const groups = [[]];
   for (const piece of core) {
     const group=groups.at(-1);
-    const add=(part,side)=>group.push({...partStats(models[part.id],levelOf(part,levels,tuned)),key:part.key,side});
+    const add=(part,side)=>group.push({...partStats(models[part.id],levelOf(part.id,levels)),key:part.key,side});
     add(piece,0);
     for(const engine of piece.sparks??[]) add(engine,0);
     for(let i=0;i<2;i++) {
@@ -47,8 +47,8 @@ function measure(parts) {
   const drag = clamp(.15 + sideParts.length*.018 - .060*sum(parts,'aero'),.055,.3);
   return {mass,stability,drag,fuel:sum(parts,'fuel'),thrust:sum(parts,'thrust')*stability};
 }
-function makeFlight(core, levels, tuned) {
-  const groups = stageGroups(core,levels,tuned);
+function makeFlight(core, levels) {
+  const groups = stageGroups(core,levels);
   const readyStage = groups.findLastIndex(group=>group.some(p=>p.kind==='engine') && group.some(p=>p.kind==='tank'));
   const stage = readyStage<0 ? groups.length-1 : readyStage;
   return {groups,stage,initialFuel:sum(groups.flat(),'fuel'),

@@ -39,11 +39,14 @@
     <button class="clay clay-cream" data-action="clear" aria-label="Очистить верстак" id="clear" title="Очистить"><span data-icon="clear"></span></button>
     <button class="clay clay-cream" data-action="help" aria-label="Как играть" title="Как играть"><span data-icon="help"></span></button>
   </div>
-  <select id="tray-category" aria-label="Категория в лотке"></select>
   <aside class="tool-tray" aria-label="Лоток деталей">
-    <button class="tray-arrow clay clay-cream" data-action="tray-back" aria-label="Предыдущие детали">‹</button>
+    <button id="tray-filters" class="clay clay-cream" data-action="tray-filters" aria-expanded="false" aria-controls="tray-categories"></button>
+    <div id="tray-categories" class="tray-categories" role="group" aria-label="Категории деталей"></div>
     <div id="catalog" class="catalog"></div>
-    <button class="tray-arrow clay clay-cream" data-action="tray-next" aria-label="Следующие детали">›</button>
+    <div class="tray-pager">
+      <button class="tray-arrow clay clay-cream" data-action="tray-back" aria-label="Предыдущие детали"><span data-icon="up"></span></button>
+      <button class="tray-arrow clay clay-cream" data-action="tray-next" aria-label="Следующие детали"><span data-icon="down"></span></button>
+    </div>
   </aside>
   <div class="launch-box">
     <button id="launch" data-action="launch" class="clay clay-coral launch-button">
