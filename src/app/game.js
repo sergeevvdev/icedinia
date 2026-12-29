@@ -940,8 +940,29 @@ function results() {
   if(result.firstFinale) startFinale(core);
   else showResult(result);
 }
+function recapAltitude(distance,previousDistance) {
+  const hasPrevious=previousDistance!=null;
+  const low=Math.min(previousDistance??0,distance), high=Math.max(previousDistance??0,distance);
+  let bottom=route[Math.max(0,zoneAt(low)-1)].u;
+  let top=route[zoneAt(high)+1]?.u??high+route.at(-1).u-route.at(-2).u;
+  const difference=high-low;
+  if(hasPrevious&&difference>=.05&&difference<(top-bottom)*.12) {
+    const margin=Math.max(.35,difference*1.5);
+    bottom=Math.max(bottom,low-margin);
+    top=Math.min(top,high+margin);
+  }
+  const position=value=>100*(value-bottom)/(top-bottom)+'%';
+  const gain=hasPrevious?distanceInMetres(distance)-distanceInMetres(previousDistance):0;
+  const marker=(name,label,value)=>'<div class="altitude-mark '+name+'" style="--altitude:'+position(value)+'">'+
+    '<div class="altitude-tag"><span>'+label+'</span><strong>'+formatHeight(value)+'</strong></div></div>';
+  return '<div class="recap-altitude" role="group" aria-label="Высота полёта" style="--altitude:'+position(distance)+
+    ';--altitude-from:'+position(low)+'"><div class="altitude-scale">'+
+    '<div class="altitude-track" aria-hidden="true"><i></i></div>'+
+    (hasPrevious?marker('past','Было',previousDistance):'')+marker('current','Сейчас',distance)+'</div>'+
+    (gain>=1?'<span class="altitude-gain">↑ Выше на '+formatDistance(gain)+'</span>':'')+'</div>';
+}
 function showResult(result) {
-  const {distance,before,coins,failed,firstFinale,opened,granted}=result;
+  const {distance,before,previousDistance,coins,failed,firstFinale,opened,granted}=result;
   const record=distance-before>=.05&&!failed;
   const title=firstFinale?'Льдиния открыта!':failed?'Ещё попытка!':record?'Новый рекорд!':'Хороший полёт!';
   const confetti=record?'<div class="recap-confetti" aria-hidden="true">'+Array.from({length:13},(_,i)=>
@@ -951,16 +972,15 @@ function showResult(result) {
     '</b><div class="recap-parts">'+gifts.slice(0,5).map(id=>'<span class="mini" title="'+models[id].name+
       '" aria-label="'+models[id].name+'">'+art(id,1)+'</span>').join('')+
     (gifts.length>5?'<span>+'+(gifts.length-5)+'</span>':'')+'</div></div>':'';
-  const delta=record&&before>0?'<span class="recap-delta">↑ '+formatDistance(distanceInMetres(distance)-distanceInMetres(before))+'</span>':'';
   const breakdown=[['Полёт',result.base],['Рекорд',result.recordBonus],['Рубежи',result.milestoneBonus],['Льдиния',result.finaleBonus]]
     .filter(([,amount])=>amount).map(([label,amount])=>'<span>'+label+' <b>+'+amount+'</b></span>').join('');
   const summary='<section class="recap '+(record?'record-recap':'ordinary-recap')+'"><div class="recap-sky">'+confetti+
-    '<h2 id="modal-title">'+title+'</h2><div class="recap-award" aria-hidden="true"></div></div>'+
-    '<div class="recap-score"><div><span>Дальность</span><strong>'+formatHeight(distance)+'</strong>'+delta+
-    '</div><div><span>Рекорд</span><strong>'+formatHeight(state.record)+'</strong></div>'+
+    '<div class="recap-heading"><h2 id="modal-title">'+title+'</h2><div class="recap-award" aria-hidden="true"></div></div>'+
+    recapAltitude(distance,previousDistance)+'</div>'+
+    '<div class="recap-score"><div><span>Рекорд</span><strong>'+formatHeight(state.record)+'</strong></div>'+
     '<div><span>Награда</span><strong>+'+coins+' '+currency+'</strong></div></div><div class="recap-breakdown">'+breakdown+'</div>'+
     '<div class="recap-journey">'+routeRecap(state.record)+'</div>'+present+
-    '<button class="primary clay clay-coral recap-return" data-action="return">В мастерскую</button></section>';
+    '<div class="recap-actions"><button class="primary clay clay-coral recap-return" data-action="return">В мастерскую</button></div></section>';
   modal(title,summary,'result');
   syncAudio();
   effect('reward');

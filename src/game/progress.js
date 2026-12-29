@@ -77,7 +77,8 @@ function verifiedResult(result,lastFlightId) {
      !Array.isArray(result.opened)||!result.opened.every(id=>Object.hasOwn(progressModels,id))||
      !Array.isArray(result.granted)||!result.granted.every(id=>progressModels[id]?.secret)) return null;
   const {id,distance,before,base,recordBonus,milestoneBonus,finaleBonus,coins,opened,granted}=result;
-  return {id,distance,before,base,recordBonus,milestoneBonus,finaleBonus,coins,opened,granted,
+  const previousDistance=Number.isFinite(result.previousDistance)&&result.previousDistance>=0?result.previousDistance:null;
+  return {id,distance,before,previousDistance,base,recordBonus,milestoneBonus,finaleBonus,coins,opened,granted,
     failed:result.failed===true,firstFinale:result.firstFinale===true};
 }
 
@@ -123,6 +124,7 @@ function settleFlight(state,outcome) {
   const {route,catalog}=progressData;
   const distance=outcome.distance;
   const before=state.record;
+  const previousDistance=state.lastResult?.distance??null;
   const firstFinale=!state.freeMode&&distance>=route.at(-1).u;
   const earned=flightRewards(distance,before,firstFinale);
   const opened=catalog.filter(part=>!part.secret&&part.unlock>before&&part.unlock<=distance).map(part=>part.id);
@@ -135,7 +137,7 @@ function settleFlight(state,outcome) {
   };
   const granted=Object.keys(achieved).filter(id=>achieved[id]&&!state.levels[id]);
   for(const id of granted) state.levels[id]=1;
-  const result={id:outcome.id,distance,before,failed:outcome.failed,firstFinale,opened,granted,...earned};
+  const result={id:outcome.id,distance,before,previousDistance,failed:outcome.failed,firstFinale,opened,granted,...earned};
   state.money+=earned.coins;
   state.record=Math.max(before,distance);
   state.totalLaunches++;

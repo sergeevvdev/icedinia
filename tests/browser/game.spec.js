@@ -1,7 +1,7 @@
 const {readFile}=require('node:fs/promises');
 const path=require('node:path');
 const {test,expect}=require('@playwright/test');
-const {SAVE_KEY,freshProgress}=require('../../src/game/progress');
+const {SAVE_KEY,freshProgress,settleFlight}=require('../../src/game/progress');
 const {build}=require('../../scripts/balance');
 
 const starter=['N01','C01','F01','E01'];
@@ -35,6 +35,8 @@ test('assemble a rocket and complete a real starter flight',async({page})=>{
   await expect(page.getByRole('region',{name:'Полёт'})).toBeVisible();
   await expect(action(page,'return')).toBeVisible({timeout:32_000});
   await expect(page.getByRole('heading',{name:'Новый рекорд!'})).toBeVisible();
+  await expect(page.locator('.altitude-mark.current .altitude-tag')).toBeVisible();
+  await expect(page.locator('.altitude-mark.past')).toHaveCount(0);
   expect((await browserSave(page)).money).toBe(40);
   await page.reload();
   await expect(action(page,'return')).toBeVisible();
@@ -46,6 +48,39 @@ test('assemble a rocket and complete a real starter flight',async({page})=>{
   await page.locator('#shop-category').selectOption('tank');
   await expect(page.locator('.shop-card')).toHaveCount(8);
   expect(errors).toEqual([]);
+});
+
+test('the vertical recap compares the last two flights independently of the record',async({page})=>{
+  await page.setViewportSize({width:320,height:568});
+  const progress=freshProgress();
+  progress.record=13;
+  const outcome={failed:false,mass:6,boosters:false,drops:0};
+  settleFlight(progress,{...outcome,id:'previous',distance:6});
+  progress.pendingResult=null;
+  settleFlight(progress,{...outcome,id:'current',distance:6.1});
+  await seed(page,progress);
+  await page.goto('/');
+  const scale=page.getByRole('group',{name:'Высота полёта'});
+  const current=scale.locator('.current .altitude-tag'), past=scale.locator('.past .altitude-tag');
+  await expect(scale).toBeVisible();
+  await expect(current).toContainText('Сейчас');
+  await expect(past).toContainText('Было');
+  await expect(past.locator('strong')).toHaveText('1 км');
+  await expect(scale.locator('.altitude-gain')).toContainText('Выше на');
+  expect((await scale.locator('.altitude-track').boundingBox()).height).toBeGreaterThan(150);
+  expect((await past.boundingBox()).y-(await current.boundingBox()).y).toBeGreaterThan(12);
+  await expect(action(page,'return')).toBeInViewport({ratio:1});
+  await expect(page.getByRole('heading',{name:'Хороший полёт!'})).toBeVisible();
+  await page.reload();
+  await expect(past.locator('strong')).toHaveText('1 км');
+  await action(page,'return').click();
+  await page.evaluate(outcome=>{
+    const result=settleFlight(state,{...outcome,id:'ground',distance:0,failed:true});
+    showResult(result);
+  },outcome);
+  await expect(current.locator('strong')).toHaveText('0 м');
+  await expect(scale.locator('.altitude-gain')).toHaveCount(0);
+  expect((await current.boundingBox()).y).toBeGreaterThan((await past.boundingBox()).y);
 });
 
 test('per-instance upgrade, drag to detach and undo',async({page})=>{

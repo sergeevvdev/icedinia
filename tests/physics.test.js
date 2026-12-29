@@ -126,6 +126,7 @@ test('purchase, one-time reward and continuation are consistent after saving',()
   const flight={id:'one',distance:921.5,failed:false,mass:6,asymmetry:true,boosters:false,drops:2};
   const result=settleFlight(state,flight);
   assert.equal(result.finaleBonus,1000);
+  assert.equal(result.previousDistance,null);
   assert.equal(new Set(result.granted).size,5);
   assert.equal(state.levels.E09,1);
   const restored=normalizedProgress(JSON.parse(JSON.stringify(state)));
@@ -138,6 +139,7 @@ test('purchase, one-time reward and continuation are consistent after saving',()
   assert.equal(restored.money,coins);
   const repeat=settleFlight(restored,{...flight,id:'two'});
   assert.equal(repeat.finaleBonus,0);
+  assert.equal(repeat.previousDistance,flight.distance);
   assert.equal(repeat.recordBonus,0);
   assert.equal(repeat.milestoneBonus,0);
   assert.equal(repeat.granted.length,0);
