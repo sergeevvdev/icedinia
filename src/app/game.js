@@ -27,53 +27,57 @@ const iconPaths = {
 };
 const icon=name=>'<svg class="icon" aria-hidden="true" viewBox="0 0 24 24">'+iconPaths[name]+'</svg>';
 document.querySelectorAll('[data-icon]').forEach(node=>node.innerHTML=icon(node.dataset.icon));
-const key='vpered-raketa-demo-v3';
-for(const [name,source] of Object.entries(artworkFiles)) {
+const allArtwork={...artworkFiles,...campaignArtwork};
+for(const [name,source] of Object.entries(allArtwork)) {
   document.documentElement.style.setProperty('--asset-'+name,'url("'+source+'")');
 }
-const starter=['N01','C01','F01','E01'];
-const initial=()=>({money:DEMO.money,record:0,levels:Object.fromEntries(catalog.filter(p=>!p.price).map(p=>[p.id,1])),
-  core:starter.map((id,i)=>({id,key:'starter-'+i,sides:[null,null]})),sound:true,missions:[],tutorial:true,tuned:{}});
-let canSave=true;
 const allParts=core=>core.flatMap(piece=>[piece,...(piece.sparks??[]),...piece.sides.filter(Boolean)]);
+let canSave=true, readOnly=false, saveMessage='', persisted=null;
+const storageWarning=()=>$('storage-status').textContent=saveMessage;
 function load() {
   try {
-    const current=localStorage.getItem(key);
-    const data=JSON.parse(current??localStorage.getItem('vpered-raketa-demo-v2'));
-    if(!data||!Array.isArray(data.core)||!data.levels||!Number.isFinite(data.money)||!Number.isFinite(data.record)) return initial();
-    const core=data.core.map(piece=>({...piece,sides:[sideInstance(piece,0)??null,sideInstance(piece,1)??null],
-      sparks:piece.id==='E01'?(piece.sparks??Array.from({length:Math.max(0,Math.min(3,(piece.sparkCount??1)-1))},
-        (_,i)=>({id:'E01',key:piece.key+'-engine-'+(i+1)}))).slice(0,3):[]}));
-    const parts=allParts(core);
-    if(parts.some(part=>!models[part.id]||typeof part.key!=='string')) return initial();
-    const tuned=current?data.tuned??{}:{};
-    if(!current) {
-      // Preserve the appearance and performance of a previously tuned craft.
-      for(const part of parts) {
-        const level=data.levels[part.id];
-        if(level>1) tuned[part.key]={id:part.id,level:Math.min(5,level)};
-      }
-      for(const [id,level] of Object.entries(data.levels)) {
-        if(models[id]&&level>1&&!parts.some(part=>part.id===id)) tuned['legacy-'+id]={id,level:Math.min(5,level)};
-      }
+    persisted=localStorage.getItem(SAVE_KEY);
+    if(!persisted) return freshProgress();
+    const raw=JSON.parse(persisted);
+    const restored=normalizedProgress(raw);
+    if(restored) {
+      if(restored.core.length!==raw.core.length) saveMessage='Часть сборки не удалось восстановить.';
+      return restored;
     }
-    const levels=Object.fromEntries(Object.keys(data.levels).filter(id=>models[id]).map(id=>[id,1]));
-    const restored={...initial(),...data,core,levels,tuned};
-    delete restored.goal;
-    return restored;
-  } catch {canSave=false;}
-  return initial();
+  } catch(error) {
+    if(error.name!=='SyntaxError') {
+      canSave=false;saveMessage='Прогресс сохранится только до закрытия страницы.';
+      return freshProgress();
+    }
+  }
+  saveMessage='Сохранение не удалось прочитать. Начинаем с чистого верстака.';
+  return freshProgress();
 }
-let state=load(), fresh=0, choice=null;
-let history=[], mode='', filter='all', notice='', noticeTimer=0, mapStop=0;
-let dragging=null, placed=null, previewPort=null, fixedPreview=null;
+let state=load(), fresh=0, choice=null, developer=null;
+let history=[], mode='', filter='all', shopKind='all', trayKind='all', notice='', noticeTimer=0, mapStop=0;
+let dragging=null, placed=null, previewPort=null, fixedPreview=null, buildZoom=1;
 const clone=data=>JSON.parse(JSON.stringify(data));
-const save=()=>{try{localStorage.setItem(key,JSON.stringify(state));}catch{canSave=false;}};
+function save() {
+  if(developer||!canSave||readOnly) return;
+  try {
+    if(localStorage.getItem(SAVE_KEY)!==persisted) {
+      readOnly=true;
+      saveMessage='Игра открыта в другой вкладке. Здесь сохранение приостановлено.';
+    } else {
+      persisted=JSON.stringify(state);
+      localStorage.setItem(SAVE_KEY,persisted);
+    }
+  } catch {
+    canSave=false;
+    saveMessage='Прогресс сохранится только до закрытия страницы.';
+  }
+  storageWarning();
+}
 const idFor=()=>globalThis.crypto?.randomUUID?.()??Date.now().toString(36)+'-'+(++fresh)+'-'+Math.random().toString(36).slice(2,9);
 const currency='<span class="coin" aria-hidden="true"><span class="coin-spin"><i></i><i></i><b></b></span></span>';
 $('wallet-coin').innerHTML=currency;
-const formatHeight=u=>u>=1?(u.toLocaleString('ru-RU',{maximumFractionDigits:1})+' км'):(Math.round(u*1000)+' м');
-const costFor=(id,level)=>32+(level-1)*11+Math.floor(models[id].price*.18);
+const formatHeight=u=>formatDistance(distanceInMetres(u));
+const costFor=upgradePrice;
 const mountByKey=(core,key)=>{
   for(let index=0;index<core.length;index++) {
     const row=core[index];
@@ -105,9 +109,24 @@ function toast(message) {
   noticeTimer=setTimeout(()=>$('toast').classList.remove('show'),2350);
 }
 function report(message) { notice=message; toast(message); renderHint(); }
-let audioCtx;
+let audioCtx, musicDirector, audioStarted=false;
+function syncAudio() {
+  if(!audioStarted||!window.AudioContext) return;
+  try {
+    audioCtx??=new AudioContext();
+    if(!document.hidden) audioCtx.resume().catch(()=>{});
+    musicDirector??=createMusicDirector(audioCtx);
+    const paused=document.hidden||attempt?.paused;
+    const scene=mode==='finale'?'finale':attempt&&mode!=='result'?'flight':'workshop';
+    musicDirector(paused?null:scene,state.audio.muted?0:state.audio.music);
+  } catch {}
+}
+function reducedMotion() {
+  return motionPreference.matches||state.audio.reducedMotion;
+}
+
 function effect(name) {
-  if(!state.sound || document.hidden) return;
+  if(state.audio.muted||!state.audio.sfx||document.hidden) return;
   try {
     audioCtx??=new AudioContext();
     audioCtx.resume().catch(()=>{});
@@ -121,7 +140,7 @@ function effect(name) {
     oscillator.frequency.setValueAtTime(frequency,t);
     oscillator.frequency.exponentialRampToValueAtTime(finish,t+length);
     gain.gain.setValueAtTime(.0001,t);
-    gain.gain.exponentialRampToValueAtTime(.075,t+.018);
+    gain.gain.exponentialRampToValueAtTime(Math.max(.0001,.075*state.audio.sfx),t+.018);
     gain.gain.exponentialRampToValueAtTime(.0001,t+length);
     oscillator.connect(gain);gain.connect(audioCtx.destination);
     oscillator.start();oscillator.stop(t+length+.02);
@@ -134,10 +153,11 @@ const partTint = {
   B02:'hue-rotate(227deg) saturate(.85)',
 };
 function art(id,level=1,flip=false) {
-  const tuned=level>1?tunedArt[id][Math.min(5,level)-2]:null;
-  const asset=tuned??partArt[id]??models[id].kind;
+  const newAsset=id.toLowerCase()+'-'+level;
+  const tuned=level>1?tunedArt[id]?.[Math.min(5,level)-2]:null;
+  const asset=campaignArtwork[newAsset]?newAsset:tuned??partArt[id]??models[id].kind;
   const direction=flip?'scaleX(-1)':'none';
-  const filter=tuned?'none':partTint[id]??'none';
+  const filter=tuned||campaignArtwork[newAsset]?'none':partTint[id]??'none';
   return '<span class="artwork" style="transform:'+direction+
     '"><span class="sprite" style="--sprite:var(--asset-'+asset+');filter:'+filter+'"></span></span>';
 }
@@ -172,15 +192,8 @@ function geometry(core) {
   });
   return {pieces,axis,total,width:2*pieces.reduce((bound,p)=>Math.max(bound,-p.x,p.x+p.w),0)};
 }
-const sideHost=kind=>kind==='tank';
-const lowerAllowed={
-  nose:['cabin','tank'],cabin:['cabin','tank'],tank:['tank','engine','joint'],
-  engine:['joint'],joint:['tank','cabin'],
-};
-function adjacency(a,b) { return !a || !b || (lowerAllowed[models[a].kind]?.includes(models[b].kind) ?? false); }
-const coreValid=core=>core.every((p,i)=>adjacency(core[i-1]?.id,p.id));
 function matching(core,id) {
-  if(!id || countParts(core)>=DEMO.limit) return [];
+  if(!id || countParts(core)>=campaign.limit) return [];
   const kind=models[id].kind, [w,h]=shapes[kind], {axis}=geometry(core);
   if(sideKinds.includes(kind)) {
     return axis.flatMap((p,index)=>{
@@ -219,7 +232,7 @@ function unavailablePart(id) {
   if(validMounts(state.core,id).length) return '';
   const kind=models[id].kind;
   const core=state.core;
-  if(countParts(core)>=DEMO.limit) return 'Лимит деталей';
+  if(countParts(core)>=campaign.limit) return 'Лимит деталей';
   if(kind==='nose'&&core.some(p=>models[p.id].kind==='nose')) return 'Один обтекатель';
   if(id==='E01'&&core.some(p=>p.id===id&&sparkCount(p)===maxSparksInRow)) return '4 из 4 в ряду';
   if(allParts(core).some(p=>p.id===id)) return 'Уже стоит';
@@ -233,11 +246,12 @@ function refreshTray() {
 function renderCatalog() {
   const target=$('catalog'), left=target.scrollLeft;
   const assembled=allParts(state.core), mounted=new Set(assembled.map(part=>part.key));
+  $('tray-category').innerHTML=categoryOptions(trayKind);
   const owned=catalog.filter(p=>state.levels[p.id]).map(model=>({model,level:1,key:null}));
   const stored=Object.entries(state.tuned).filter(([key,part])=>!mounted.has(key)&&models[part.id])
     .map(([key,part])=>({model:models[part.id],level:part.level,key}));
-  const suggested=state.tutorial&&!choice&&state.core.length&&!assembled.some(p=>p.id==='B01')?'B01':null;
-  target.innerHTML=[...stored,...owned].map(({model:p,level,key})=>{
+  const suggested=state.tutorial&&!choice?startingBlueprint.find(id=>!assembled.some(p=>p.id===id)):null;
+  target.innerHTML=[...stored,...owned].filter(({model})=>trayKind==='all'||trayKind===model.kind).map(({model:p,level,key})=>{
     const reason=unavailablePart(p.id);
     const active=choice?.id===p.id&&!choice.move&&(choice.reserve??null)===key;
     return '<button class="part-card'+(active?' active':p.id===suggested&&!reason?' suggested':'')+'" data-part="'+p.id+
@@ -292,7 +306,7 @@ function renderBuild() {
   const plannedWidth=2*ports.reduce((bound,p)=>Math.max(bound,-p.x,p.x+p.w),0);
   const targetWidth=fixedPreview?.geometry.width??Math.max(base.width,plannedWidth);
   const scale=clamp(Math.min(1.33,(area.clientHeight-26)/Math.max(targetHeight,210),
-    (area.clientWidth-18)/Math.max(targetWidth,1)),.12,1.33);
+    (area.clientWidth-18)/Math.max(targetWidth,1))*buildZoom,.045,2.4);
   $('assembly').style.transform='scale('+scale+')';
   $('assembly').style.setProperty('--min-target',(44/scale)+'px');
   const current=fixedPreview?.geometry??base;
@@ -366,31 +380,40 @@ function score(metric,key,scale) {
   return Math.round(100*(1-Math.exp(-metric[key]/scale)));
 }
 function engineHint() {
-  if(!state.core.length) return 'Поставь деталь на верстак.';
+  if(!state.core.length) return state.tutorial?'Возьми «Стрелу» и поставь на верстак.':'Поставь деталь на верстак.';
+  if(!coreValid(state.core)) return 'Проверь, как соединены детали.';
   const group=stageGroups(state.core,state.levels,state.tuned);
+  if(state.tutorial&&state.core.length===1&&state.core[0].id==='N01') return 'Поставь «Пилота» под носом.';
   if(!group.flat().some(p=>p.kind==='tank')) return 'Поставь бак под кабиной.';
   if(!group.some(parts=>parts.some(p=>p.kind==='tank')&&parts.some(p=>p.kind==='engine'))) return 'Поставь двигатель под баком.';
-  return state.tutorial?'Перетащи «Шмеля» к боку бака или запускай ракету.':'Нажми на деталь, чтобы улучшить её.';
+  return state.tutorial?'Ракета готова. Нажми «На старт!»':'Нажми на деталь, чтобы улучшить её.';
 }
 function renderHint() {
   $('hint').textContent=notice || (choice ? (ports.length?'Поставь деталь в светящуюся область.':'Здесь пока нет места для этой детали.') : engineHint());
 }
-const missions=[
-  {id:'clouds',name:'К облакам',help:'Долети до облаков.',check:a=>a.sim.u>=DEMO.thresholds[0]},
-  {id:'boost',name:'Турбо!',help:'Включи ускоритель вручную в полёте.',check:a=>a.sim.bonus.some(item=>item.startsWith('Ускорители'))},
-  {id:'stage',name:'Две ступени',help:'Собери две ступени и отдели нижнюю.',check:a=>a.sim.drops.length>0},
-];
 function renderInfo() {
-  $('launch').disabled=!state.core.length;
+  $('launch').disabled=!state.core.length||!coreValid(state.core)||readOnly;
   $('coins').textContent=state.money;
-  $('sound').setAttribute('aria-label',state.sound?'Настройки · звук включён':'Настройки · звук выключен');
-  $('sound').classList.toggle('muted',!state.sound);
-  $('undo').disabled=!history.length;
-  $('clear').disabled=!state.core.length;
-  const next=missions.find(m=>!state.missions.includes(m.id));
-  $('mission').innerHTML='<button data-action="missions"><span>Испытания · '+state.missions.length+'/'+missions.length+'</span><b>'+
-    (next?next.name:'Все выполнены')+'</b>'+
-    (next?'<span>'+next.help+'</span>':'')+'</button>';
+  $('sound').setAttribute('aria-label',state.audio.muted?'Настройки · звук выключен':'Настройки');
+  $('sound').classList.toggle('muted',state.audio.muted);
+  $('undo').disabled=!history.length||readOnly;
+  $('clear').disabled=!state.core.length||readOnly;
+  $('workshop-meters').innerHTML=rocketMeters();
+  const next=route[zoneAt(state.record)+1];
+  $('mission').innerHTML='<button data-action="map"><span>'+(next?'Дальше':'Свободный полёт')+'</span><b>'+
+    (next?next.name:'Льдиния открыта')+'</b></button>';
+  $('skip-tutorial').hidden=!state.tutorial;
+  $('developer-badge').hidden=!developer;
+}
+function rocketMeters() {
+  const metrics=measure(stageGroups(state.core,state.levels,state.tuned).flat());
+  return metricConfig.map(([key,label,mark,scale,tip])=>{
+    const amount=score(metrics,key,scale);
+    return '<div class="rocket-metric" data-metric="'+mark+'" title="'+tip+'">'+metricIcon(mark)+
+      '<div class="rocket-metric-body"><div class="rocket-metric-label"><span>'+label+'</span><b>'+amount+'</b></div>'+
+      '<div class="rocket-meter" role="meter" aria-label="'+label+'" aria-valuenow="'+amount+'" aria-valuemin="0" aria-valuemax="100">'+
+      '<i style="width:'+amount+'%"></i></div></div></div>';
+  }).join('');
 }
 function upgradeStats(model,level) {
   const values={
@@ -401,46 +424,39 @@ function upgradeStats(model,level) {
     cabin:[['mass','Масса','mass']],
     fin:[['stability','Устойчивость','target']],
     joint:[['impulse','Импульс','bolt']],
-    module:[['saving','Экономия','drop']],
+    hull:[['aero','Обтекаемость','wind'],['stability','Устойчивость','target']],
+    module:model.effect.kick?[['kick','Подскок','bolt']]:model.effect.pulse?[['pulse','Импульс','bolt']]:
+      model.effect.saving?[['saving','Экономия','drop']]:[['stability','Устойчивость','target']],
   };
   const current=partStats(model,level), next=partStats(model,Math.min(level+1,5));
-  const short=(key,value)=>key==='saving'?Math.round(value*100)+'%':value.toLocaleString('ru-RU',{maximumFractionDigits:key==='mass'||key==='impulse'?2:1});
+  const short=(key,value)=>key==='saving'?Math.round(value*100)+'%':value.toLocaleString('ru-RU',{maximumFractionDigits:['mass','impulse','kick','pulse'].includes(key)?2:1});
   return values[model.kind].map(([key,label,mark])=>'<div class="upgrade-value" data-metric="'+mark+'">'+metricIcon(mark)+
     '<div><span class="metric-label">'+label+'</span><div class="metric-numbers"><b>'+short(key,current[key])+'</b>'+
     (level<5?'<span class="metric-arrow">→</span><strong>'+short(key,next[key])+'</strong>':'')+'</div></div></div>').join('');
 }
-function inspectPart(targetKey,justImproved=false) {
-  const part=partByKey(targetKey), model=part&&models[part.id];
+function inspectPart(targetKey,justImproved=false,looseId=null) {
+  const part=partByKey(targetKey)??(looseId&&state.levels[looseId]?{id:looseId,key:targetKey}:null);
+  const model=part&&models[part.id];
   if(!model) return;
   const id=part.id, level=currentLevel(part), cost=costFor(id,level);
-  const metrics=measure(stageGroups(state.core,state.levels,state.tuned).flat());
-  const bars=metricConfig.map(([key,label,mark,scale,tip])=>{
-    const amount=score(metrics,key,scale);
-    return '<div class="rocket-metric" data-metric="'+mark+'" title="'+tip+'">'+metricIcon(mark)+
-      '<div class="rocket-metric-body"><div class="rocket-metric-label"><span>'+label+'</span><b>'+amount+'</b></div>'+
-      '<div class="rocket-meter" role="meter" aria-label="'+label+'" aria-valuenow="'+amount+'" aria-valuemin="0" aria-valuemax="100">'+
-      '<i style="width:'+amount+'%"></i></div></div></div>';
-  }).join('');
+  const bars=rocketMeters();
   const comparison='<div class="upgrade-comparison'+(justImproved?' upgraded-now':'')+(level===5?' maxed':'')+'">'+
     '<div class="upgrade-display current"><span class="mini">'+art(id,level)+'</span><b>Уровень '+level+'</b></div>'+
     (level===5?'':'<span class="upgrade-arrow" aria-hidden="true">➜</span><div class="upgrade-display future"><span class="mini">'+art(id,level+1)+'</span>'+
     '<b>Уровень '+(level+1)+'</b></div>')+'</div>';
   const short=cost-state.money;
   const purchase=level===5?'<span class="max-level">Максимальный уровень</span>':
-    '<button class="clay clay-green upgrade-confirm" data-upgrade="'+targetKey+'" '+(short>0?'disabled title="Цена · '+cost+' монет"':'')+'>'+
+    '<button class="clay clay-green upgrade-confirm" data-upgrade="'+targetKey+'" data-upgrade-model="'+id+'" '+(short>0||readOnly?'disabled title="Цена · '+cost+' монет"':'')+'>'+
     (short>0?'Не хватает '+short:'Улучшить · '+cost)+' '+currency+'</button>';
-  modal(labelForPart(part),comparison+'<div class="upgrade-metrics">'+upgradeStats(model,level)+'</div>'+
+  modal(labelForPart(part),comparison+'<p class="part-purpose">'+model.description+'</p>'+'<div class="upgrade-metrics">'+upgradeStats(model,level)+'</div>'+
     '<section class="rocket-metrics" aria-labelledby="rocket-metrics-title"><h3 id="rocket-metrics-title">Вся ракета</h3>'+
     '<div class="rocket-metric-grid">'+bars+'</div></section><div class="upgrade-buy">'+purchase+'</div>','inspect');
   $('modal').dataset.inspectKey=targetKey;
   if(justImproved) ($('modal').querySelector('[data-upgrade]:not(:disabled)')??$('modal').querySelector('[data-action="close"]')).focus();
 }
-function missionView() {
-  modal('Испытания','<div class="mission-list">'+missions.map(m=>'<section><span class="clay-icon flag"></span><div><h3>'+m.name+'</h3><p>'+m.help+'</p></div><b>'+
-    (state.missions.includes(m.id)?'Готово':'Впереди')+'</b></section>').join('')+'</div>','missions');
-}
 function render(){renderCatalog();renderBuild();renderInfo();renderHint();}
 function commit(next) {
+  if(readOnly||!coreValid(next)) return;
   history.push(clone(state.core));
   if(history.length>30) history.shift();
   state.core=next;
@@ -451,6 +467,7 @@ function commit(next) {
   render();
 }
 function choose(id,move=null,reserve=null) {
+  if(readOnly) return;
   const reason=!move&&unavailablePart(id);
   if(reason) {report(reason);return;}
   const part=partByKey(move?.key??reserve);
@@ -465,7 +482,7 @@ function place(port) {
   const source=mount?.part??partByKey(reserve);
   const part=source?(mount?.where==='core'&&sparkCount(source)===1?clone(source):{id,key:source.key}):{id,key:idFor()};
   putPart(next,port,part);
-  if(!coreValid(next)||countParts(next)>DEMO.limit) return report('Попробуй другую область.');
+  if(!coreValid(next)||countParts(next)>campaign.limit) return report('Попробуй другую область.');
   placed=part.key;
   commit(next);
 }
@@ -474,7 +491,10 @@ function removePart(key) {
   if(!mount) return;
   pullPart(next,mount);
   const lowerDetached=!coreValid(next);
-  if(lowerDetached) next.splice(mount.index);
+  if(lowerDetached) {
+    if(next.length-mount.index>=4&&!confirm('Отцепить и нижнюю часть ракеты?')) {choice=null;render();return;}
+    next.splice(mount.index);
+  }
   commit(next);
   toast(lowerDetached?'Нижняя часть тоже отцепилась':'Деталь снята');
 }
@@ -482,85 +502,123 @@ function modal(title,html,name) {
   mode=name;
   $('modal').dataset.view=name;
   $('modal').setAttribute('aria-labelledby','modal-title');
-  $('modal-body').innerHTML=name==='result'?html:'<div class="modal-head"><h2 id="modal-title">'+title+'</h2><button class="clay clay-cream" data-action="close" aria-label="Закрыть">'+icon('close')+'</button></div><div class="modal-content">'+html+'</div>';
+  $('modal-body').innerHTML=name==='result'||name==='finale'?html:'<div class="modal-head"><h2 id="modal-title">'+title+'</h2><button class="clay clay-cream" data-action="close" aria-label="Закрыть">'+icon('close')+'</button></div><div class="modal-content">'+html+'</div>';
   if(!$('modal').open) $('modal').showModal();
   $('modal').scrollTop=0;
+}
+function categoryOptions(selected) {
+  return [['all','Все детали'],...Object.entries(kinds)].map(([id,name])=>
+    '<option value="'+id+'" '+(selected===id?'selected':'')+'>'+name+'</option>').join('');
 }
 function shop(restore) {
   const scrolled=restore?$('modal').scrollTop:0;
   const group=p=>state.levels[p.id]?'owned':state.record<p.unlock?'locked':'buy';
   let html='<div class="shop-filters"><div class="shelf-tabs" role="group" aria-label="Полки лавки">'+
-    [['all','Вся лавка'],['buy','Открытые'],['owned','Мои детали']].map(([value,name])=>
+    [['all','Вся лавка'],['buy','Открытые'],['owned','Мои детали'],['locked','Закрытые']].map(([value,name])=>
       '<button class="clay '+(filter===value?'clay-green':'clay-cream')+'" data-filter="'+value+'" aria-pressed="'+(filter===value)+'">'+name+'</button>').join('')+
-    '</div><strong class="shop-wallet">'+currency+' '+state.money+'</strong></div>';
-  const list=catalog.filter(p=>filter==='all'||group(p)===filter);
-  if(!list.length) html+='<p class="shelf-empty">На этой полке пока пусто. Новые детали откроются после полётов.</p>';
-  else html+='<div class="shop-shelf">'+[...list].sort((a,b)=>['buy','locked','owned'].indexOf(group(a))-['buy','locked','owned'].indexOf(group(b))).map(p=>{
+    '</div><div class="shop-tools"><select id="shop-category" aria-label="Категория в лавке">'+categoryOptions(shopKind)+'</select>'+
+    '<strong class="shop-wallet">'+currency+' '+state.money+'</strong></div></div>';
+  const list=catalog.filter(p=>(filter==='all'||group(p)===filter)&&(shopKind==='all'||p.kind===shopKind));
+  if(!list.length) html+='<p class="shelf-empty">На этой полке пока пусто.</p>';
+  else html+='<div class="shop-shelf">'+[...list].sort((a,b)=>['buy','owned','locked'].indexOf(group(a))-['buy','owned','locked'].indexOf(group(b))).map(p=>{
     const owned=state.levels[p.id], locked=state.record<p.unlock, short=state.money<p.price;
-    const unlockIndex=DEMO.thresholds.indexOf(p.unlock)+1;
-    const label=owned?'К детали':locked?'Рубеж · '+DEMO.zones[unlockIndex]:short?'Не хватает '+(p.price-state.money)+' '+currency:'Взять за '+p.price+' '+currency;
-    const attribute=owned?'data-show-part="'+p.id+'"':locked?'data-show-stop="'+unlockIndex+'"':'data-buy="'+p.id+'"';
-    const unavailable=!owned&&!locked&&short?' disabled title="Цена · '+p.price+' монет"':'';
-    return '<article class="shop-card '+group(p)+'"><div class="shelf-art"><span class="mini">'+art(p.id,owned||1)+'</span></div>'+
-      '<h3>'+p.name+'</h3><p>'+p.description+'</p>'+
-      '<button class="clay '+(owned?'clay-cream':locked?'clay-lilac':'clay-green')+'" '+attribute+unavailable+'>'+label+'</button></article>';
+    const hidden=p.secret&&!owned;
+    const label=owned?'К детали':hidden?'Секретная деталь':locked?'До '+route[p.zone].name:short?'Не хватает '+(p.price-state.money)+' '+currency:'Взять за '+p.price+' '+currency;
+    const attribute=owned?'data-show-part="'+p.id+'"':hidden?'disabled':locked?'data-show-stop="'+p.zone+'"':'data-buy="'+p.id+'"';
+    const unavailable=!owned&&!locked&&(short||readOnly)?' disabled title="Цена · '+p.price+' монет"':'';
+    return '<article class="shop-card '+group(p)+'"><div class="shelf-art"><span class="mini '+(hidden?'mystery':'')+'">'+
+      (hidden?'<b aria-hidden="true">?</b>':art(p.id,1))+'</span></div><h3>'+(hidden?'Секрет':p.name)+'</h3>'+
+      '<span class="part-category">'+kinds[p.kind]+'</span><p>'+(hidden?secretClues[p.id]:p.description)+'</p>'+
+      '<button class="clay '+(owned?'clay-cream':locked?'clay-lilac':'clay-green')+'" '+attribute+unavailable+'>'+label+'</button>'+
+      (owned?'<button class="clay clay-cream" data-loose="'+p.id+'">Улучшить</button>':'')+'</article>';
   }).join('')+'</div>';
   modal('<span class="clay-icon basket"></span> Лавка деталей',html,'shop');
   $('modal').scrollTop=scrolled;
 }
-const destinations=[
-  ['earth',10,72,'Земля','Отсюда стартует каждая ракета.'],
-  ['softcloud',25,39,'Облака','Здесь открываются первые детали для новых полётов.'],
-  ['rings',43,62,'Стратосфера','За этим рубежом можно взять разделитель и собрать две ступени.'],
-  ['nebula',59,30,'Космос','Долетишь сюда — откроются самые мощные детали демо.'],
-  ['moon',77,57,'Луна','Последний рубеж этого демо. Попробуй побить свой рекорд.'],
-  ['ice',91,25,'Льдиния','Далёкая ледяная планета за пределами этого демо.'],
-];
-const distances=[0,...DEMO.thresholds,Infinity];
-function stopReached(index) {return state.record>=distances[index];}
 function mapView() {
-  const segments=['C165 302 173 164 250 164','S365 260 430 260','S527 126 590 126','S703 239 770 239','S862 105 910 105'];
-  const reached=DEMO.thresholds.filter(value=>value<=state.record).length;
-  const path='M100 302 '+segments.join(' ');
-  const completed='M100 302 '+segments.slice(0,reached).join(' ');
-  const route='<svg class="route-lines" preserveAspectRatio="none" viewBox="0 0 1000 420" aria-hidden="true"><path class="route-base" d="'+path+
-    '"/><path class="route-complete" d="'+completed+'"/><path class="route-dots" d="'+path+'"/></svg>';
-  const stops=destinations.map(([asset,x,y,name],i)=>
-    '<button class="destination '+(stopReached(i)?'reached':'ahead')+'" data-stop="'+i+'" style="--x:'+x+'%;--y:'+y+'%" aria-pressed="'+(i===mapStop)+'">'+
-    '<span class="planet" style="--planet:var(--asset-'+asset+')"></span>'+(i===reached?'<span class="rider" aria-hidden="true"></span>':'')+'<b>'+name+'</b></button>').join('');
-  modal('<span class="clay-icon map"></span> Карта полётов','<div class="journey"><p class="map-record">Рекорд <b>'+formatHeight(state.record)+'</b></p>'+route+stops+
-    '</div><section id="stop-detail" class="stop-detail" aria-live="polite"></section>','map');
+  const reached=zoneAt(state.record);
+  const items=route.slice().reverse().map(stop=>{
+    const i=stop.id;
+    return '<li class="'+(i<=reached?'mapped':i===reached+1?'nearby':'distant')+'">'+
+      '<button class="map-stop" data-stop="'+i+'" aria-pressed="'+(i===mapStop)+'">'+
+      '<span class="map-orb" style="--planet:var(--asset-'+stop.asset+')" aria-hidden="true"></span>'+
+      '<span><b>'+stop.name+'</b><small>'+formatHeight(stop.u)+'</small></span>'+
+      (i===reached?'<span class="map-rider clay-icon launch-icon"></span>':i===reached+1?'<span class="map-next">Дальше</span>':'')+
+      '</button></li>';
+  }).join('');
+  modal('<span class="clay-icon map"></span> Карта полётов',
+    '<div class="campaign-map"><section id="stop-detail" class="stop-detail" aria-live="polite"></section>'+
+    '<ol class="map-route" aria-label="Маршрут к Льдинии">'+items+'</ol></div>','map');
   selectStop(mapStop);
+  $('modal').querySelector('[data-stop="'+mapStop+'"]')?.scrollIntoView({block:'center'});
 }
 function selectStop(index) {
-  const stop=destinations[index];
+  const stop=route[index];
   if(!stop) return;
   mapStop=index;
   $('modal').querySelectorAll('[data-stop]').forEach(button=>button.setAttribute('aria-pressed',String(Number(button.dataset.stop)===index)));
   const target=$('stop-detail');
   if(!target) return;
-  const status=index===0?'Старт':index===destinations.length-1?'Дальняя цель':(stopReached(index)?'Достигнуто · ':'Высота · ')+formatHeight(distances[index]);
-  target.innerHTML='<span class="clay-icon flag"></span><div><h3>'+stop[3]+'</h3><p>'+stop[4]+'</p></div><b>'+status+'</b>';
+  const status=index===0?'Старт':state.record>=stop.u?'Достигнуто':'Впереди';
+  target.innerHTML='<span class="clay-icon flag"></span><div><h3>'+stop.name+'</h3><p>'+stop.description+'</p></div><b>'+status+
+    ' · Рекорд '+formatHeight(state.record)+'</b>';
 }
 function help() {
   modal('Как играть','<ul><li>Перетащи деталь из лотка в светящуюся область. Рядом с «Искрой» можно поставить ещё три таких двигателя.</li><li>Нажми на деталь ракеты, чтобы улучшить её. Чтобы снять деталь, оттащи её в сторону и отпусти.</li><li>Нажми «На старт!». На ручное включение ускорителей есть пять секунд.</li><li>За полёт получишь монеты. Потрать их на детали и улучшения.</li></ul><button class="secondary" data-action="tutorial">Включить подсказки</button>','help');
 }
+function developerPanel() {
+  if(developer) modal('Режим разработчика',developerControls(state,developer.speed),'developer');
+}
+function enterDeveloper() {
+  if(developer||attempt) return;
+  developer={progress:state,history,readOnly,speed:1};
+  state=clone(state);
+  state.pendingResult=null;
+  readOnly=false;
+  history=[];choice=null;notice='';
+  render();
+  developerPanel();
+}
+function exitDeveloper() {
+  if(!developer||attempt) return;
+  ({progress:state,history,readOnly}=developer);
+  developer=null;choice=null;notice='';
+  closeModal();
+  applyMotion();
+  syncAudio();
+  render();
+}
+function useDeveloperPreset(name) {
+  if(!developer||!loadDeveloperPreset(state,name,idFor)) return;
+  history=[];choice=null;notice='';trayKind='all';buildZoom=1;
+  closeModal();
+  render();
+  toast(developerPresets[name].name);
+}
 function settings() {
-  modal('Настройки','<p>'+(canSave?'Прогресс сохраняется в этом браузере.':'В этом окне сохранение недоступно.')+'</p><div class="modal-actions"><button class="secondary" data-action="toggle-sound">Эффекты: '+(state.sound?'включены':'выключены')+'</button><button class="secondary" data-action="reset">Начать заново</button></div>','settings');
+  const sliders=[['music','Музыка'],['sfx','Эффекты']].map(([name,label])=>
+    '<label class="volume-row">'+label+'<input type="range" min="0" max="1" step=".05" value="'+state.audio[name]+'" data-volume="'+name+'"></label>').join('');
+  modal('Настройки','<p>'+(canSave?'Прогресс хранится в этом браузере.':'Прогресс сохранится только до закрытия страницы.')+
+    '</p>'+sliders+'<div class="modal-actions"><button class="clay clay-cream" data-action="toggle-sound" aria-pressed="'+state.audio.muted+'">'+
+    (state.audio.muted?'Включить звук':'Выключить звук')+'</button><button class="clay clay-cream" data-action="toggle-motion" aria-pressed="'+
+    state.audio.reducedMotion+'">Спокойные эффекты</button><button class="clay clay-cream" data-action="tutorial">Подсказки</button>'+
+    '<button class="clay clay-lilac" data-action="'+(developer?'dev-panel':'dev-enter')+'">Режим разработчика</button>'+
+    '<button class="secondary" data-action="reset">Начать с нуля</button></div>','settings');
 }
 function closeModal() {
   if(mode==='result') return returnHome();
+  if(mode==='finale') return finishFinale();
   const dialog=$('modal'), restorePart=mode==='inspect'?dialog.dataset.inspectKey:null;
   dialog.close();
   mode='';
   if(restorePart) $('assembly').querySelector('[data-build-key="'+CSS.escape(restorePart)+'"]')?.focus();
 }
 function launch() {
-  if(!state.core.length||attempt) return;
+  if(!state.core.length||!coreValid(state.core)||attempt||readOnly) return;
   const core=clone(state.core);
   const levels=clone(state.levels), tuned=clone(state.tuned);
   const sim=makeFlight(core,levels,tuned);
-  attempt={core,levels,tuned,sim,visuals:new FlightVisuals(),motor:startMotor(),elapsed:-DEMO.countdown,accumulator:0,stamp:null,paused:false,count:DEMO.countdown+1,
+  attempt={id:idFor(),core,levels,tuned,sim,visuals:new FlightVisuals(),motor:startMotor(),elapsed:-campaign.countdown,accumulator:0,stamp:null,paused:false,count:campaign.countdown+1,
     falling:0,old:state.record,zone:0,wide:false};
   if($('modal').open) $('modal').close();
   mode='';$('flight').hidden=false;
@@ -574,11 +632,12 @@ function launch() {
   $('pause').setAttribute('aria-label','Пауза');
   $('pause').innerHTML=icon('pause');
   paintFlight();
+  syncAudio();
   requestAnimationFrame(frame);
 }
 let attempt=null;
 function startMotor() {
-  if(!state.sound || !window.AudioContext) return null;
+  if(!window.AudioContext) return null;
   try {
     audioCtx??=new AudioContext();
     audioCtx.resume().catch(()=>{});
@@ -604,7 +663,8 @@ function updateMotor(a) {
   const {sim,motor}=a, now=audioCtx.currentTime;
   const active=!document.hidden&&!a.paused&&!sim.done;
   const engines=active?Array.from(sim.flare.values()).reduce((value,p)=>value+p,0):0;
-  motor.volume.gain.setTargetAtTime(engines?Math.min(.52,.25+.085*engines):0,now,engines?.08:.13);
+  const loudness=state.audio.muted?0:state.audio.sfx;
+  motor.volume.gain.setTargetAtTime(engines?Math.min(.52,.25+.085*engines)*loudness:0,now,engines?.08:.13);
   motor.tone.frequency.setTargetAtTime(270+Math.min(220,sim.v*46+engines*28),now,.12);
 }
 function stopMotor(a) {
@@ -639,17 +699,21 @@ function paintFlight(dt=0) {
     const empty=part.element.querySelector('.empty-tank');
     if(empty) empty.hidden=(liveParts.get(part.key)?.fuel??0)>.001;
   }
-  const speed=sim.v*DEMO.timeScale;
+  const speed=sim.v*campaign.timeScale;
   $('flight-speed').textContent=falling&&!sim.failed?'↓':Math.round(speed*1000).toLocaleString('ru-RU')+' м/с';
   $('speed-needle').style.setProperty('--needle',(-114+228*clamp(speed/4.6,0,1))+'deg');
-  const level=DEMO.thresholds.filter(n=>sim.u>=n).length;
-  $('flight-zone').textContent=elapsed<0?'Космодром':falling&&!sim.failed?'Спуск':DEMO.zones[level];
+  const level=campaign.thresholds.filter(n=>sim.u>=n).length;
+  $('flight-zone').textContent=elapsed<0?'Космодром':falling&&!sim.failed?'Спуск':campaign.zones[level];
   $('altitude').textContent=formatHeight(sim.u*(1-view.descent));
-  $('altitude-planet').style.setProperty('--hud-planet','var(--asset-'+destinations[level][0]+')');
-  const next=DEMO.thresholds[level];
-  const floor=DEMO.thresholds[level-1]??0;
-  $('route-label').textContent=next?DEMO.zones[level+1]:'Цель достигнута';
-  $('route-planet').style.setProperty('--hud-planet','var(--asset-'+destinations[next?level+1:level][0]+')');
+  $('flight-record').textContent=attempt.old>0?(sim.u>attempt.old?'Новый рекорд!':'Рекорд '+formatHeight(attempt.old)):'';
+  const tankDots=Array.from(sim.groups.flat()).filter(part=>part.kind==='tank'||part.kind==='boost')
+    .map(part=>part.fuel>.01?'●':'○').join(' ');
+  if($('tank-indicators').textContent!==tankDots) $('tank-indicators').textContent=tankDots;
+  $('altitude-planet').style.setProperty('--hud-planet','var(--asset-'+route[level].asset+')');
+  const next=campaign.thresholds[level];
+  const floor=campaign.thresholds[level-1]??0;
+  $('route-label').textContent=next?campaign.zones[level+1]:'Цель достигнута';
+  $('route-planet').style.setProperty('--hud-planet','var(--asset-'+route[next?level+1:level].asset+')');
   $('route-progress').style.width=(next?clamp((sim.u-floor)/(next-floor),0,1)*100:100)+'%';
   const fuel=sim.initialFuel?Math.round(sum(sim.groups.flat(),'fuel')/sim.initialFuel*100):0;
   $('fuel').style.height=fuel+'%';$('fuel').classList.toggle('low',fuel<25);
@@ -657,9 +721,9 @@ function paintFlight(dt=0) {
   $('countdown').textContent=attempt.paused?'Пауза':elapsed<0?Math.ceil(-elapsed):elapsed<.5?'Старт!':'';
   if(level>attempt.zone) {
     attempt.zone=level;
-    attempt.message=DEMO.zones[level]+'!';
-    attempt.flashZone=destinations[level][0];
-    if(!motionPreference.matches) $('altitude-planet').animate(
+    attempt.message=campaign.zones[level]+'!';
+    attempt.flashZone=route[level].asset;
+    if(!reducedMotion()) $('altitude-planet').animate(
       [{transform:'scale(.72) rotate(-13deg)'},{transform:'scale(1.13) rotate(4deg)',offset:.67},{transform:'scale(1)'}],
       {duration:480,easing:'ease-out'},
     );
@@ -673,37 +737,40 @@ function paintFlight(dt=0) {
     banner.classList.toggle('landmark-flash',Boolean(landmark));
     banner.innerHTML=(landmark?'<span class="banner-planet" aria-hidden="true" style="--hud-planet:var(--asset-'+landmark+')"></span>':'')+message;
   }
-  const actions=(sim.pending?'detach':'')+(sim.boost?.wait>0?'boost':'');
+  const actions=(sim.pending?'detach':'')+(sim.boost?.wait>0?'boost':'')+(sim.pulse?.wait>0?'pulse':'');
   if(actions!==attempt.actions) {
     attempt.actions=actions;
     $('actions').innerHTML=(actions.includes('detach')?'<button class="primary clay clay-coral" data-flight="detach">Отделить ступень</button>':'')+
-      (actions.includes('boost')?'<button class="primary clay clay-coral boost-window" data-flight="boost" aria-label="Включить ускорители"><span>Включить ускорители</span><b class="boost-count" aria-hidden="true">5 с</b></button>':'');
+      (actions.includes('boost')?'<button class="primary clay clay-coral boost-window" data-flight="boost" aria-label="Включить ускорители"><span>Включить ускорители</span><b class="boost-count" aria-hidden="true">5 с</b></button>':'')+
+      (actions.includes('pulse')?'<button class="primary clay clay-coral" data-flight="pulse">Дать импульс</button>':'');
   }
   if(sim.boost?.wait>0) {
     const control=$('actions').querySelector('[data-flight="boost"]');
-    const remaining=sim.boost.wait/DEMO.timeScale;
-    control.style.setProperty('--boost-left',(remaining/DEMO.boostSeconds*100)+'%');
+    const remaining=sim.boost.wait/campaign.timeScale;
+    control.style.setProperty('--boost-left',(remaining/campaign.boostSeconds*100)+'%');
     const count=Math.ceil(remaining-1e-8)+' с';
     const badge=control.querySelector('.boost-count');
     if(badge.textContent!==count) badge.textContent=count;
   }
 }
 function frame(timestamp) {
-  if(!attempt) return;
-  const a=attempt, dt=a.stamp==null?0:Math.min(.075,(timestamp-a.stamp)/1000);
+  if(!attempt||mode==='finale'||mode==='result') return;
+  const a=attempt, realDt=a.stamp==null?0:Math.min(.075,(timestamp-a.stamp)/1000);
+  const dt=realDt*(developer?.speed??1);
   a.stamp=timestamp;
   if(!a.paused && !document.hidden) {
     a.elapsed+=dt;
     const count=Math.ceil(-a.elapsed);
     if(count!==a.count&&count>=0) {a.count=count;effect(count?'count':'launch');}
     const flightTime=clamp(a.elapsed,0,dt);
-    if(flightTime<dt) tickBoost(a.sim,(dt-flightTime)*DEMO.timeScale);
+    if(flightTime<dt) tickBoost(a.sim,(dt-flightTime)*campaign.timeScale);
     if(flightTime>0&&!a.sim.done) {
-      a.accumulator+=flightTime*DEMO.timeScale;
-      while(a.accumulator>=DEMO.dt&&!a.sim.done) {stepFlight(a.sim);a.accumulator-=DEMO.dt;}
+      a.accumulator+=flightTime*campaign.timeScale;
+      while(a.accumulator>=campaign.dt&&!a.sim.done) {stepFlight(a.sim);a.accumulator-=campaign.dt;}
+      if(!state.freeMode&&a.sim.u>=route.at(-1).u) {results();return;}
     } else if(a.sim.done) a.falling+=dt;
     if(a.falling>(a.sim.failed?1.3:descentSeconds)) {results();return;}
-    paintFlight(dt);
+    paintFlight(realDt);
   }
   updateMotor(a);
   requestAnimationFrame(frame);
@@ -715,66 +782,104 @@ function pause() {
   $('pause').innerHTML=icon(attempt.paused?'play':'pause');
   $('pause').setAttribute('aria-label',attempt.paused?'Продолжить':'Пауза');
   updateMotor(attempt);
+  syncAudio();
   paintFlight();
 }
 function routeRecap(record) {
-  const route=destinations.slice(0,5);
-  const rank=DEMO.thresholds.filter(n=>n<=record).length;
-  const next=DEMO.thresholds[rank], from=DEMO.thresholds[rank-1]??0;
-  const position=(rank+(next?clamp((record-from)/(next-from),0,1):0))/4;
-  const prize=next&&catalog.find(p=>p.unlock===next&&!state.levels[p.id]);
-  const waypoints=route.map(([asset,,,name],i)=>'<span class="recap-stop '+(i<=rank?'found':i===rank+1?'up-next':'')+
-    '" title="'+name+'" role="img" aria-label="'+name+(i<=rank?' · достигнуто':'')+'" style="--recap-planet:var(--asset-'+asset+')"></span>').join('');
+  const rank=zoneAt(record), next=route[rank+1], from=route[rank];
+  const start=Math.min(Math.max(0,rank-2),route.length-5);
+  const fraction=next?clamp((record-from.u)/(next.u-from.u),0,1):0;
+  const position=(rank-start+fraction)/4;
+  const prize=next&&catalog.find(p=>p.zone===next.id&&!state.levels[p.id]);
+  const waypoints=route.slice(start,start+5).map(({asset,name,id})=>
+    '<span class="recap-stop '+(id<=rank?'found':id===rank+1?'up-next':'')+'" title="'+name+'" role="img" aria-label="'+
+    name+'" style="--recap-planet:var(--asset-'+asset+')"></span>').join('');
   return '<div class="recap-route" style="--recap-fill:'+position*100+'%"><div class="recap-track"><i></i></div><div class="recap-stops">'+waypoints+
-    '</div></div><div class="recap-goal">'+(next?'<span>'+route[rank+1][3]+'</span><b>Ещё '+formatHeight(next-record)+'</b>':'<b>Маршрут пройден!</b>')+
-    (prize?'<span class="recap-prize" title="Откроется '+route[rank+1][3]+' · '+prize.name+'"><span class="mini">'+art(prize.id,1)+'</span>'+prize.name+'</span>':'')+'</div>';
+    '</div></div><div class="recap-goal">'+(next?'<span>Дальше · '+next.name+'</span>':'<b>Свободный полёт</b>')+
+    (prize?'<span class="recap-prize"><span class="mini">'+art(prize.id,1)+'</span>'+prize.name+'</span>':'')+'</div>';
+}
+let finaleTimer;
+function startFinale(rocket) {
+  const {pieces,total,width}=geometry(rocket);
+  const zoom=Math.min(.55,155/Math.max(1,total),140/Math.max(1,width));
+  const ship=pieces.map(p=>'<span class="piece" style="'+pieceStyle(p)+'">'+
+    art(p.id,currentLevel(p),p.side===0)+'</span>').join('');
+  modal('Льдиния','<section class="finale '+(reducedMotion()?'quiet':'')+'">'+
+    '<div class="finale-space" aria-hidden="true"><div class="finale-ice"></div></div>'+
+    '<div class="finale-land" aria-hidden="true"></div>'+
+    '<div class="finale-rocket" aria-hidden="true"><div class="finale-ship" style="--landing-zoom:'+zoom+'">'+ship+'</div>'+
+    '<span class="finale-chute"></span></div>'+
+    '<div class="finale-title"><h2 id="modal-title">Мы на Льдинии!</h2><p>Свободный полёт открыт</p></div>'+
+    '<button autofocus class="clay clay-cream finale-skip" data-action="skip-finale">К итогам</button></section>','finale');
+  syncAudio();
+  finaleTimer=setTimeout(finishFinale,18000);
+}
+function finishFinale() {
+  clearTimeout(finaleTimer);
+  if(mode==='finale'&&state.pendingResult) showResult(state.pendingResult);
 }
 function results() {
-  const a=attempt, {sim,old}=a, previous=state.record;
-  stopMotor(a);
-  const earned=reward(sim.u,old);
-  const completed=missions.filter(m=>!state.missions.includes(m.id)&&m.check(a));
-  state.missions.push(...completed.map(m=>m.id));
-  state.money+=earned.coins;
-  state.record=Math.max(state.record,sim.u);
-  if(!sim.failed) state.tutorial=false;
-  save();effect('reward');
+  const {sim,id,core}=attempt;
+  stopMotor(attempt);
+  const parts=stageGroups(core,attempt.levels,attempt.tuned).flat();
+  const asymmetry=Math.abs(parts.reduce((moment,part)=>moment+part.mass*part.side,0))>.01;
+  const result=settleFlight(state,{id,distance:sim.u,failed:sim.failed,mass:measure(parts).mass,asymmetry,
+    boosters:parts.some(part=>part.kind==='boost'),drops:sim.drops.length});
+  save();
   $('actions').innerHTML='';
-  const opened=catalog.filter(p=>p.unlock>previous&&p.unlock<=state.record&&!state.levels[p.id]);
-  const record=sim.u>old&&!sim.failed;
-  const title=sim.failed?'Ещё попытка!':record?'Новый рекорд!':'Хороший полёт!';
-  const confetti=record?'<div class="recap-confetti" aria-hidden="true">'+Array.from({length:13},(_,i)=>'<i style="--piece:'+i+';left:'+(7+i*16%87)+'%;top:'+(20+i*11%69)+'%"></i>').join('')+'</div>':'';
-  const present=opened.length?'<div class="recap-unlocks"><b>Открыто</b><div class="recap-parts">'+opened.slice(0,3).map(p=>
-    '<span class="mini" title="'+p.name+'" aria-label="'+p.name+'">'+art(p.id,1)+'</span>').join('')+
-    (opened.length>3?'<span>+'+(opened.length-3)+'</span>':'')+'</div></div>':'';
-  const delta=record&&old>0?'<span class="recap-delta">↑ '+formatHeight(sim.u-old)+'</span>':'';
+  if(result.firstFinale) startFinale(core);
+  else showResult(result);
+}
+function showResult(result) {
+  const {distance,before,coins,failed,firstFinale,opened,granted}=result;
+  const record=distance-before>=.05&&!failed;
+  const title=firstFinale?'Льдиния открыта!':failed?'Ещё попытка!':record?'Новый рекорд!':'Хороший полёт!';
+  const confetti=record?'<div class="recap-confetti" aria-hidden="true">'+Array.from({length:13},(_,i)=>
+    '<i style="--piece:'+i+';left:'+(7+i*16%87)+'%;top:'+(20+i*11%69)+'%"></i>').join('')+'</div>':'';
+  const gifts=[...granted,...opened];
+  const present=gifts.length?'<div class="recap-unlocks"><b>'+(granted.length?'Новые детали и награды':'Открыто в лавке')+
+    '</b><div class="recap-parts">'+gifts.slice(0,5).map(id=>'<span class="mini" title="'+models[id].name+
+      '" aria-label="'+models[id].name+'">'+art(id,1)+'</span>').join('')+
+    (gifts.length>5?'<span>+'+(gifts.length-5)+'</span>':'')+'</div></div>':'';
+  const delta=record&&before>0?'<span class="recap-delta">↑ '+formatDistance(distanceInMetres(distance)-distanceInMetres(before))+'</span>':'';
+  const breakdown=[['Полёт',result.base],['Рекорд',result.recordBonus],['Рубежи',result.milestoneBonus],['Льдиния',result.finaleBonus]]
+    .filter(([,amount])=>amount).map(([label,amount])=>'<span>'+label+' <b>+'+amount+'</b></span>').join('');
   const summary='<section class="recap '+(record?'record-recap':'ordinary-recap')+'"><div class="recap-sky">'+confetti+
     '<h2 id="modal-title">'+title+'</h2><div class="recap-award" aria-hidden="true"></div></div>'+
-    '<div class="recap-score"><div><span>Высота</span><strong>'+formatHeight(sim.u)+'</strong>'+delta+'</div><div><span>Награда</span><strong>+'+earned.coins+' '+currency+'</strong></div></div>'+
+    '<div class="recap-score"><div><span>Дальность</span><strong>'+formatHeight(distance)+'</strong>'+delta+
+    '</div><div><span>Рекорд</span><strong>'+formatHeight(state.record)+'</strong></div>'+
+    '<div><span>Награда</span><strong>+'+coins+' '+currency+'</strong></div></div><div class="recap-breakdown">'+breakdown+'</div>'+
     '<div class="recap-journey">'+routeRecap(state.record)+'</div>'+present+
     '<button class="primary clay clay-coral recap-return" data-action="return">В мастерскую</button></section>';
   modal(title,summary,'result');
+  syncAudio();
+  effect('reward');
 }
 function returnHome() {
   if($('modal').open) $('modal').close();
   stopMotor(attempt);
   attempt=null;mode='';notice='';
   $('flight').hidden=true;$('app').hidden=false;
+  if(state.pendingResult&&!readOnly){state.pendingResult=null;save();}
+  syncAudio();
   render();
 }
 document.addEventListener('click',event=>{
   if(suppressClick) return;
+  if(!audioStarted&&event.isTrusted) {audioStarted=true;syncAudio();}
   const button=event.target.closest('button');
   if(!button||button.disabled) return;
   if(event.isTrusted&&event.pointerType==='touch'&&lastTouchTap?.button===button) {
     if(lastTouchTap.sent) return;
     lastTouchTap.received=true;
   }
-  const {action,part,stored,piece,port,upgrade,buy,flight,stop,showStop,showPart,filter:nextFilter}=button.dataset;
+  const {action,part,stored,piece,port,upgrade,upgradeModel,buy,flight,stop,showStop,showPart,loose,devPreset,filter:nextFilter}=button.dataset;
+  if(devPreset) {useDeveloperPreset(devPreset);return;}
   if(stop!=null) {selectStop(Number(stop));return;}
   if(showStop!=null) {mapStop=Number(showStop);mapView();return;}
+  if(loose) {inspectPart(idFor(),false,loose);return;}
   if(showPart) {
-    closeModal();choose(showPart);
+    trayKind='all';closeModal();choose(showPart);
     $('catalog').querySelector('[data-part="'+showPart+'"]')?.scrollIntoView({block:'nearest',inline:'nearest'});
     return;
   }
@@ -787,19 +892,16 @@ document.addEventListener('click',event=>{
   }
   if(port!=null) {place(ports[Number(port)]);if(event.detail===0) $('catalog').querySelector('button:not(:disabled)')?.focus();return;}
   if(upgrade) {
-    const target=partByKey(upgrade);
-    if(!target) return;
-    const level=currentLevel(target), cost=costFor(target.id,level);
-    if(level<5&&state.money>=cost) {
-      state.money-=cost;state.tuned[target.key]={id:target.id,level:level+1};
+    if(event.detail>1) return;
+    const target=partByKey(upgrade)??{id:upgradeModel,key:upgrade};
+    if(!readOnly&&upgradeOwnedPart(state,target)) {
       save();render();effect('reward');inspectPart(target.key,true);
     }
     return;
   }
   if(buy) {
-    const p=models[buy];
-    if(!state.levels[buy]&&state.money>=p.price&&state.record>=p.unlock) {
-      state.money-=p.price;state.levels[buy]=1;save();renderCatalog();renderInfo();shop(true);effect('reward');toast(p.name+' теперь в лотке');
+    if(!readOnly&&buyPart(state,buy)) {
+      save();renderCatalog();renderInfo();shop(true);effect('reward');toast(models[buy].name+' теперь в лотке');
     }
     return;
   }
@@ -811,20 +913,46 @@ document.addEventListener('click',event=>{
   }
   switch(action) {
     case 'home': closeModal(); break;
-    case 'shop':filter='all';shop();break;
-    case 'map':mapStop=DEMO.thresholds.filter(value=>value<=state.record).length;mapView();break;
-    case 'missions':missionView();break;
+    case 'shop':filter='all';shopKind='all';shop();break;
+    case 'map':mapStop=campaign.thresholds.filter(value=>value<=state.record).length;mapView();break;
     case 'tray-back':case 'tray-next':$('catalog').scrollBy({left:(action==='tray-next'?1:-1)*220,behavior:'smooth'});break;
     case 'sound':settings();break;
-    case 'toggle-sound':state.sound=!state.sound;save();renderInfo();settings();effect('click');break;
+    case 'dev-enter':enterDeveloper();break;
+    case 'dev-panel':developerPanel();break;
+    case 'dev-exit':exitDeveloper();break;
+    case 'dev-coins':if(developer){state.money+=10000;renderInfo();toast('Добавлено 10 000 монет');}break;
+    case 'dev-unlock':if(developer){
+      for(const model of catalog) state.levels[model.id]=1;
+      render();toast('Все 50 деталей в лотке');
+    }break;
+    case 'dev-levels':if(developer){
+      for(const part of allParts(state.core)) state.tuned[part.key]={id:part.id,level:5};
+      render();toast('Вся сборка на пятом уровне');
+    }break;
+    case 'dev-reset':if(developer){
+      state=freshProgress();history=[];choice=null;notice='';trayKind='all';buildZoom=1;
+      applyMotion();syncAudio();render();developerPanel();
+    }break;
+    case 'dev-finale':if(developer){
+      useDeveloperPreset('finale');
+      state.freeMode=false;state.record=route.at(-2).u;delete state.levels.E09;
+      launch();
+    }break;
+    case 'toggle-sound':if(!readOnly){state.audio.muted=!state.audio.muted;save();syncAudio();renderInfo();settings();}break;
+    case 'toggle-motion':if(!readOnly){state.audio.reducedMotion=!state.audio.reducedMotion;save();applyMotion();settings();}break;
+    case 'zoom-in':buildZoom=Math.min(1.65,buildZoom*1.16);renderBuild();break;
+    case 'zoom-out':buildZoom=Math.max(.60,buildZoom/1.16);renderBuild();break;
+    case 'center':buildZoom=1;renderBuild();break;
     case 'help':help();break;
-    case 'tutorial':state.tutorial=true;save();closeModal();renderHint();break;
+    case 'tutorial':if(!readOnly){state.tutorial=true;save();closeModal();render();}break;
+    case 'skip-tutorial':if(!readOnly){state.tutorial=false;save();render();}break;
     case 'close':closeModal();break;
-    case 'reset':if(confirm('Начать демо заново? Сборка, покупки и рекорд будут сброшены.')) {
-      state=initial();choice=null;history=[];notice='';save();closeModal();render();
+    case 'reset':if(!readOnly&&confirm('Начать с нуля?')&&confirm('Стереть сборку, монеты и рекорд?')) {
+      state=freshProgress();choice=null;history=[];notice='';save();applyMotion();closeModal();syncAudio();render();
     } break;
-    case 'clear':if(confirm('Освободить весь верстак?')) commit([]);break;
-    case 'undo':if(history.length){state.core=history.pop();choice=null;notice='';save();render();}break;
+    case 'clear':if(!readOnly&&confirm('Освободить весь верстак?')) commit([]);break;
+    case 'undo':if(!readOnly&&history.length){state.core=history.pop();choice=null;notice='';save();render();}break;
+    case 'skip-finale':finishFinale();break;
     case 'launch':launch();break;
     case 'pause':pause();break;
     case 'flight-camera':if(attempt&&mode!=='result') {
@@ -883,7 +1011,7 @@ document.addEventListener('pointerdown',event=>{
     touchTap=button?{button,pointer:event.pointerId,x:event.clientX,y:event.clientY}:null;
   }
   const source=event.target.closest('[data-part],[data-piece]');
-  if(!source || source.disabled || event.button!==0 || !event.isPrimary || attempt) return;
+  if(readOnly||!source || source.disabled || event.button!==0 || !event.isPrimary || attempt) return;
   const {part,piece,stored}=source.dataset;
   const mounted=partByKey(piece), saved=partByKey(stored);
   const id=part??mounted?.id;
@@ -971,6 +1099,69 @@ $('build-area').addEventListener('pointerleave',()=>{if(!dragging?.carrier) high
 new ResizeObserver(()=>{if(!attempt&&!dragging?.carrier) renderBuild();}).observe($('build-area'));
 new ResizeObserver(refreshTray).observe($('catalog'));
 $('catalog').addEventListener('scroll',refreshTray,{passive:true});
-document.addEventListener('visibilitychange',()=>{if(attempt) updateMotor(attempt);});
-save();
-render();
+document.addEventListener('visibilitychange',()=>{
+  if(attempt) updateMotor(attempt);
+  syncAudio();
+});
+document.addEventListener('input',event=>{
+  const volume=event.target.dataset.volume;
+  if(!readOnly&&volume) {state.audio[volume]=Number(event.target.value);syncAudio();}
+});
+document.addEventListener('change',event=>{
+  if(developer&&event.target.id==='dev-speed') developer.speed=Number(event.target.value);
+  if(developer&&event.target.id==='dev-zone') {
+    const stop=route[Number(event.target.value)];
+    if(stop) {
+      state.record=stop.u;state.freeMode=stop===route.at(-1);
+      if(state.freeMode) state.levels.E09=1;
+      renderInfo();
+    }
+  }
+  if(event.target.id==='tray-category') {
+    trayKind=event.target.value;renderCatalog();$('catalog').scrollLeft=0;refreshTray();
+  }
+  if(event.target.id==='shop-category') {
+    shopKind=event.target.value;shop(false);$('shop-category').focus();
+  }
+  if(event.target.dataset.volume) save();
+});
+$('build-area').addEventListener('wheel',event=>{
+  if(attempt||dragging?.carrier) return;
+  event.preventDefault();
+  buildZoom=clamp(buildZoom*(event.deltaY<0?1.10:1/1.10),.60,1.65);
+  renderBuild();
+},{passive:false});
+function applyMotion() {
+  document.body.classList.toggle('reduced-motion',reducedMotion());
+}
+function boot() {
+  applyMotion();
+  storageWarning();
+  render();
+  if(state.pendingResult) showResult(state.pendingResult);
+  else if(new URLSearchParams(location.search).get('dev')==='1') enterDeveloper();
+}
+if(canSave&&navigator.locks) {
+  navigator.locks.request(SAVE_KEY,{ifAvailable:true},lock=>{
+    state=load();
+    if(!lock) {
+      readOnly=true;
+      saveMessage='Игра уже открыта в другой вкладке. Здесь можно только посмотреть.';
+      boot();
+      return;
+    }
+    boot();
+    return new Promise(resolve=>window.addEventListener('pagehide',resolve,{once:true}));
+  }).catch(boot);
+} else {
+  boot();
+  window.addEventListener('storage',event=>{
+    if(event.key!==SAVE_KEY) return;
+    if(developer) {developer.readOnly=true;return;}
+    readOnly=true;
+    saveMessage='Игра открыта в другой вкладке. Здесь сохранение приостановлено.';
+    storageWarning();
+    renderInfo();
+  });
+}
+window.addEventListener('pageshow',event=>{if(event.persisted) location.reload();});

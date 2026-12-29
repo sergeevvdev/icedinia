@@ -1,13 +1,18 @@
 'use strict';
 
-const flightImages=Object.fromEntries(
-  ['stratosky','bluelace','suncloud','rosecloud','satellite','rock','comet','earth','moon','exhaust','glider','balloon','orbital','probe','parachute','enginefire']
-    .filter(name=>artworkFiles[name]).map(name=>{
-      const image=new Image();
-      image.src=artworkFiles[name];
-      return [name,image];
-    }),
-);
+const flightImages={};
+function flightImage(name) {
+  const source=artworkFiles[name]??campaignArtwork[name];
+  if(!source) return null;
+  if(!flightImages[name]) {
+    const image=new Image();
+    image.src=source;
+    flightImages[name]=image;
+  }
+  return flightImages[name];
+}
+const launchArt=['stratosky','bluelace','suncloud','rosecloud','earth','exhaust','parachute','enginefire'];
+launchArt.forEach(flightImage);
 const motionPreference=matchMedia('(prefers-reduced-motion: reduce)');
 const interpolate=(a,b,t)=>a+(b-a)*t;
 const blend=(from,to,p)=>'rgb('+from.map((value,i)=>Math.round(interpolate(value,to[i],p))).join(' ')+')';
@@ -16,8 +21,8 @@ function smooth(min,max,value) {
   return x*x*(3-2*x);
 }
 const descentSeconds=4.6;
-const sceneStops=[0,.8,2,5,10,22];
-const distanceStops=[0,.8,...DEMO.thresholds];
+const sceneStops=[0,.8,2,5,10,16,22,...route.slice(6).map((_,i)=>28+i*8)];
+const distanceStops=[0,.8,...campaign.thresholds];
 function sceneAltitude(distance) {
   const end=distanceStops.findIndex(stop=>stop>distance);
   if(end<0) return sceneStops.at(-1)+(distance-distanceStops.at(-1))*.25;
@@ -45,7 +50,7 @@ function flightContexts(names) {
 }
 
 function picture(ctx,name,x,y,width,angle=0,opacity=1) {
-  const image=flightImages[name];
+  const image=flightImage(name);
   if(!image?.naturalWidth||opacity<=0) return;
   const height=width*image.naturalHeight/image.naturalWidth;
   ctx.save();
@@ -57,7 +62,7 @@ function picture(ctx,name,x,y,width,angle=0,opacity=1) {
 }
 
 function cover(ctx,name,w,h,x,y,alpha,scale=1) {
-  const image=flightImages[name];
+  const image=flightImage(name);
   if(!image?.naturalWidth||alpha<=0) return;
   const width=Math.max(w,h*image.naturalWidth/image.naturalHeight)*scale;
   picture(ctx,name,w/2+x,h/2+y,width,0,alpha);
@@ -137,10 +142,10 @@ class FlightVisuals {
     const climb=h*(.198*u+1.23*(1-Math.exp(-u*.83)));
     const scroll=Math.max(0,climb-visibleRise);
     const change=this.kick?sim.t-this.kick.time:10;
-    const shake=motionPreference.matches||falling?0:(this.kick?.force??0)*Math.exp(-5.3*change);
-    const drift=motionPreference.matches?0:Math.sin(sim.t*1.12)*smooth(.08,1.2,peak)*Math.min(w*.029,39)*(1-descent);
-    const lean=motionPreference.matches?0:Math.sin(falling*2.9)*Math.min(17,w*.038)*opening*(1-descent);
-    const sway=motionPreference.matches?0:(1-measure(sim.groups.flat()).stability)*18*Math.sin(sim.t*2.9)*Math.min(1,peak)*(1-opening);
+    const shake=reducedMotion()||falling?0:(this.kick?.force??0)*Math.exp(-5.3*change);
+    const drift=reducedMotion()?0:Math.sin(sim.t*1.12)*smooth(.08,1.2,peak)*Math.min(w*.029,39)*(1-descent);
+    const lean=reducedMotion()?0:Math.sin(falling*2.9)*Math.min(17,w*.038)*opening*(1-descent);
+    const sway=reducedMotion()?0:(1-measure(sim.groups.flat()).stability)*18*Math.sin(sim.t*2.9)*Math.min(1,peak)*(1-opening);
     const detached=sim.drops.at(-1);
     const livingBottom=detached?Math.max(...rocket.pieces.filter(part=>part.stage<=detached.next).map(part=>part.y+part.h)):rocket.total/2;
     const recenter=detached?(rocket.total/2-livingBottom)*zoom*.5*smooth(0,.75,sim.t-detached.time):0;
@@ -184,8 +189,26 @@ class FlightVisuals {
     }
     const globeSize=Math.max(w*.83,h*1.8);
     picture(ctx,'earth',w*.08-drift*.19,h*(1.24+(u-6)*.13),globeSize,-.35,night*.67);
-    const moon=smooth(17,21,u);
+    const moon=smooth(15,21,u)*(1-smooth(24,36,u));
     picture(ctx,'moon',w*.80-drift*.31,h*.28+Math.max(0,u-22)*h*.02,Math.min(w*.29,h*.57),-.17,moon*.94);
+    if(u>=23) {
+      const current=Math.min(route.length-1,Math.max(6,6+Math.floor((u-28)/8)));
+      const begin=28+(current-6)*8;
+      const progress=smooth(begin-5,begin+8,u);
+      const alpha=smooth(begin-6,begin-2,u)*(current===route.length-1?1:1-smooth(begin+2,begin+8,u));
+      const asset=route[current].asset;
+      const glow=ctx.createRadialGradient(w*(current%2?.22:.78),h*.37,0,w*.5,h*.45,Math.max(w,h)*.61);
+      glow.addColorStop(0,current%2?'#477fa55c':'#856acc59');
+      glow.addColorStop(1,'#193b6900');
+      ctx.fillStyle=glow;
+      ctx.fillRect(0,0,w,h);
+      picture(ctx,asset,w*(current%2?.22:.78)-drift*.7,h*(.12+progress*.50),
+        Math.min(w*.54,h*.84)*(1+.13*progress),current%2?.14:-.15,alpha*.95);
+      if(current+1<route.length&&u>begin+2) {
+        picture(ctx,route[current+1].asset,w*(current%2?.78:.22),h*.21,
+          Math.min(w*.35,h*.60),-.13,smooth(begin+2,begin+8,u)*.64);
+      }
+    }
   }
 
   clouds(ctx,c,front) {
@@ -239,7 +262,7 @@ class FlightVisuals {
   }
 
   airTrails(ctx,a,c,front) {
-    if(motionPreference.matches) return;
+    if(reducedMotion()) return;
     const {w,h,u,scroll}=c;
     if(a.falling) return;
     const speed=clamp(a.sim.v/4.2,0,1.35);
@@ -288,7 +311,7 @@ class FlightVisuals {
   updateParticles(a,c,nozzles,dt) {
     if(dt<=0) return;
     const air=1-smooth(3.2,7,c.u);
-    const simple=motionPreference.matches;
+    const simple=reducedMotion();
     for(const [part,power] of nozzles) {
       const pos=this.nozzlePoint(part,c);
       const speed=(air*29+19)*Math.sqrt(power)*(simple?.61:1);
@@ -417,7 +440,7 @@ class FlightVisuals {
     const high=-rocket.total/2*c.zoom;
     const anchorX=c.x-high*Math.sin(c.angle), anchorY=c.y+high*Math.cos(c.angle);
     const span=c.h*.13*c.opening*slack;
-    const flutter=motionPreference.matches?0:Math.sin(a.falling*3.1)*size*.095;
+    const flutter=reducedMotion()?0:Math.sin(a.falling*3.1)*size*.095;
     const x=anchorX+flutter;
     const y=anchorY-span;
     ctx.save();

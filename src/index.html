@@ -15,6 +15,7 @@
       <button class="clay clay-blue" data-action="map"><span class="clay-icon map"></span>Карта</button>
       <button class="clay clay-cream" id="sound" data-action="sound" aria-label="Настройки звука" title="Настройки"><span class="clay-icon gear"></span></button>
     </nav>
+    <button class="clay clay-lilac" id="developer-badge" data-action="dev-panel" hidden>Песочница</button>
     <div class="wallet" aria-label="Монеты"><span id="wallet-coin"></span><strong id="coins">40</strong></div>
   </div>
   <section id="scene" aria-label="Ракета на верстаке">
@@ -22,11 +23,20 @@
     <div class="hint" id="hint" role="status"></div>
   </section>
   <aside class="clip-note" id="mission"></aside>
+  <div class="board-meters" id="workshop-meters" aria-label="Характеристики ракеты"></div>
+  <div id="storage-status" role="status"></div>
+  <button class="clay clay-cream tutorial-skip" id="skip-tutorial" data-action="skip-tutorial">Пропустить подсказки</button>
+  <div class="build-zoom" aria-label="Масштаб сборки">
+    <button class="clay clay-cream" data-action="zoom-out" aria-label="Отдалить"><span data-icon="minus"></span></button>
+    <button class="clay clay-cream" data-action="center" aria-label="Вписать ракету"><span data-icon="center"></span></button>
+    <button class="clay clay-cream" data-action="zoom-in" aria-label="Приблизить"><span data-icon="plus"></span></button>
+  </div>
   <div class="work-tools" aria-label="Инструменты сборки">
     <button class="clay clay-cream" data-action="undo" id="undo" aria-label="Отменить последнее действие" title="Отменить"><span data-icon="undo"></span></button>
     <button class="clay clay-cream" data-action="clear" aria-label="Очистить верстак" id="clear" title="Очистить"><span data-icon="clear"></span></button>
     <button class="clay clay-cream" data-action="help" aria-label="Как играть" title="Как играть"><span data-icon="help"></span></button>
   </div>
+  <select id="tray-category" aria-label="Категория в лотке"></select>
   <aside class="tool-tray" aria-label="Лоток деталей">
     <button class="tray-arrow clay clay-cream" data-action="tray-back" aria-label="Предыдущие детали">‹</button>
     <div id="catalog" class="catalog"></div>
@@ -57,13 +67,14 @@
       </div>
       <div class="fuel-toy" aria-label="Топливо">
         <div class="fuel-shell"><div class="fuel-glass"><div id="fuel"><i></i><i></i><i></i></div></div></div>
-        <strong id="fuel-number">100%</strong><small>Топливо</small>
+        <strong id="fuel-number">100%</strong><small>Топливо</small><span id="tank-indicators" aria-label="Запас по бакам"></span>
       </div>
     </div>
     <div class="flight-route-toy">
       <span id="route-planet" class="route-planet" aria-hidden="true"></span>
       <div class="flight-route-text"><span id="route-label"></span><span class="flight-route-fill"><i id="route-progress"></i></span></div>
     </div>
+    <small id="flight-record"></small>
   </aside>
   <div id="countdown" aria-live="polite"></div><div id="flight-message" class="flight-message"></div>
   <div id="actions" class="flight-actions"></div>
@@ -72,8 +83,13 @@
 <div id="toast" role="status"></div>
 <script src="assets/assets.js"></script>
 <script src="assets/tuning-assets.js"></script>
+<script src="assets/campaign-art.js"></script>
+<script src="game/campaign.js"></script>
 <script src="game/physics.js"></script>
+<script src="game/progress.js"></script>
 <script src="rendering/flight-visuals.js"></script>
+<script src="audio/music.js"></script>
+<script src="app/developer.js"></script>
 <script src="app/game.js"></script>
 </body>
 </html>
