@@ -92,6 +92,10 @@ function activate(flight, action, manual=true) {
   }
   return false;
 }
+function softenedAcceleration(velocity,acceleration) {
+  const aboveCruise=Math.max(0,velocity*physicsSettings.timeScale-physicsSettings.cruiseSpeed);
+  return acceleration<=0?acceleration:acceleration/(1+(aboveCruise/17)**1.2);
+}
 function stepFlight(f, dt=physicsSettings.dt) {
   if(f.done) return;
   f.t+=dt;
@@ -143,7 +147,7 @@ function stepFlight(f, dt=physicsSettings.dt) {
   const acceleration=force>.001
     ? .84*(force*metrics.stability/Math.max(.15,metrics.mass) - (.26+.63*air+.0014*f.u))-(cruisingLoss+air*metrics.drag)*f.v
     : -.65-.078*f.v-.0014*f.u;
-  f.v=clamp(f.v+acceleration*dt,0,26);
+  f.v=clamp(f.v+softenedAcceleration(f.v,acceleration)*dt,0,physicsSettings.maxVelocity);
   if(f.pending) {
     f.v=Math.max(f.v,.17);
     f.pending.wait-=dt;
@@ -154,4 +158,4 @@ function stepFlight(f, dt=physicsSettings.dt) {
   f.done=f.failed || f.t>physicsSettings.maxTime || (f.t>2.7 && f.v<=0 && force<.001 && !f.pending && !(f.boost?.wait>0));
 }
 if(typeof module!=='undefined') module.exports={catalog:campaignData.catalog,models,makeFlight,stepFlight,activate,tickBoost,stageGroups,
-  measure,partStats,shapes,sideKinds,physicsSettings,sparkCount,maxSparksInRow};
+  measure,partStats,softenedAcceleration,shapes,sideKinds,physicsSettings,sparkCount,maxSparksInRow};

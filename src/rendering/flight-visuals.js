@@ -11,6 +11,7 @@ function flightImage(name) {
   }
   return flightImages[name];
 }
+const waterBoosters=new Set(['B02','B05']);
 const launchArt=['stratosky','bluelace','suncloud','rosecloud','earth','exhaust','parachute','enginefire'];
 launchArt.forEach(flightImage);
 const motionPreference=matchMedia('(prefers-reduced-motion: reduce)');
@@ -34,7 +35,7 @@ const wrap=(value,length)=>((value%length)+length)%length;
 const noise=(i)=>wrap(Math.sin(i*81.9132+4.179)*34803.93,1);
 
 function flightContexts(names) {
-  const w=document.documentElement.clientWidth, h=innerHeight, ratio=Math.min(devicePixelRatio,1.8);
+  const w=document.documentElement.clientWidth, h=innerHeight, ratio=Math.min(devicePixelRatio,2);
   const contexts=names.map(name=>{
     const canvas=document.getElementById(name);
     if(canvas.width!==Math.round(w*ratio)||canvas.height!==Math.round(h*ratio)) {
@@ -43,6 +44,7 @@ function flightContexts(names) {
     }
     const ctx=canvas.getContext('2d');
     ctx.setTransform(ratio,0,0,ratio,0,0);
+    ctx.imageSmoothingQuality='high';
     ctx.clearRect(0,0,w,h);
     return ctx;
   });
@@ -249,6 +251,13 @@ class FlightVisuals {
       ['rock',12.3,18.9,-.10,.24,.14,.12,3,.4],
       ['rock',13.5,20.2,.96,.78,-.18,.076,2.8,-.4],
       ['comet',17.5,24.5,-.1,.72,.21,.23,3.65,.21],
+      ['rock',33,44,1.10,.74,.02,.15,1.6,-.65],
+      ['iceShard',55,64,-.10,.24,.14,.12,1.8,-.25],
+      ['comet',67,77,1.15,.64,.06,.24,1.3,-.25],
+      ['probe',84,96,-.12,.25,.07,.15,2.1,.26],
+      ['iceShard',103,116,.98,.69,-.04,.18,2.5,.34],
+      ['comet',126,134,-.24,.33,-.03,.22,1.5,-.32],
+      ['iceShard',167,178,-.17,.23,.04,.16,2.3,-.28],
     ];
     for(const [name,start,end,x0,x1,y0,size,movement,roll] of encounters) {
       if(u<start-.2||u>end+.4) continue;
@@ -317,8 +326,12 @@ class FlightVisuals {
       const speed=(air*29+19)*Math.sqrt(power)*(simple?.61:1);
       let debt=(this.emission.get(part.key)??0)+dt*speed;
       while(debt>=1) {
-        const puff=noise(this.serial+17)<air*.79;
-        this.emit(puff?'smoke':'spark',pos.x,pos.y+(puff?20:7)*c.zoom,c);
+        const wet=waterBoosters.has(part.id);
+        const puff=!wet&&noise(this.serial+17)<air*.79;
+        const kind=wet?'drop':puff?'smoke':'spark';
+        this.emit(kind,pos.x,pos.y+(puff?20:7)*c.zoom,c,wet?{
+          radius:(2+noise(this.serial+92)*4)*c.zoom,vy:130+noise(this.serial+55)*80,life:.32+noise(this.serial+14)*.48,
+        }:{});
         debt--;
       }
       this.emission.set(part.key,debt);
@@ -362,7 +375,13 @@ class FlightVisuals {
     for(const p of this.particles) {
       if(p.front!==front) continue;
       const age=p.age/p.life, y=p.y+c.scroll;
-      if(p.kind==='spark') {
+      if(p.kind==='drop') {
+        ctx.globalAlpha=.88*(1-age);
+        ctx.fillStyle=age<.4?'#d8fbff':'#6dc8f8';
+        ctx.beginPath();
+        ctx.ellipse(p.x,y,p.radius,p.radius*(1.55-age*.4),p.vx/170,0,Math.PI*2);
+        ctx.fill();
+      } else if(p.kind==='spark') {
         ctx.globalAlpha=.78*(1-age)**1.15;
         ctx.strokeStyle=age<.4?'#fff5b2':'#ffa258';ctx.lineWidth=p.radius;
         ctx.lineCap='round';ctx.beginPath();
@@ -393,13 +412,15 @@ class FlightVisuals {
     const width=Math.max(4,part.w*zoom*.33)*Math.sqrt(power);
     const length=(61+Math.sin(t*41)*8+Math.sin(t*64)*5+Math.min(61,a.sim.v*13))*zoom*Math.sqrt(power);
     ctx.save();ctx.translate(point.x,point.y);ctx.rotate(c.angle);
+    const wet=waterBoosters.has(part.id);
     const core=ctx.createLinearGradient(0,0,0,length);
-    core.addColorStop(0,'#fff9d5');core.addColorStop(.23,'#ffe094');
-    core.addColorStop(.52,c.u>6?'#90d9ff':'#ffb35e');core.addColorStop(1,'#ff836100');
+    core.addColorStop(0,wet?'#f0ffff':'#fff9d5');core.addColorStop(.23,wet?'#bbf5ff':'#ffe094');
+    core.addColorStop(.52,wet?'#6acff0':c.u>6?'#90d9ff':'#ffb35e');
+    core.addColorStop(1,wet?'#72c6ff00':'#ff836100');
     const light=ctx.createRadialGradient(0,length*.25,1,0,length*.25,length*.83);
-    light.addColorStop(0,'#ffc47199');light.addColorStop(1,'#ffad4500');
+    light.addColorStop(0,wet?'#91e7ff82':'#ffc47199');light.addColorStop(1,'#ffad4500');
     ctx.fillStyle=light;ctx.fillRect(-length,length*-.63,length*2,length*1.8);
-    const flame=flightImages.enginefire;
+    const flame=wet?null:flightImages.enginefire;
     if(flame?.naturalWidth) {
       ctx.save();
       ctx.globalAlpha=.88+.09*Math.sin(t*28);
@@ -423,10 +444,11 @@ class FlightVisuals {
     const reach=width*3.1;
     ctx.save();ctx.translate(point.x,point.y+2*c.zoom);ctx.rotate(c.angle);
     const heat=ctx.createLinearGradient(0,0,0,reach);
-    heat.addColorStop(0,'#fffde5');
-    heat.addColorStop(.26,'#ffec9c');
-    heat.addColorStop(.60,'#ff9b4ed9');
-    heat.addColorStop(1,'#ff784600');
+    const wet=waterBoosters.has(part.id);
+    heat.addColorStop(0,wet?'#f2ffff':'#fffde5');
+    heat.addColorStop(.26,wet?'#c5f7ff':'#ffec9c');
+    heat.addColorStop(.60,wet?'#75deffd9':'#ff9b4ed9');
+    heat.addColorStop(1,wet?'#75deff00':'#ff784600');
     ctx.fillStyle=heat;ctx.globalAlpha=.87;
     ctx.beginPath();ctx.moveTo(-width,0);ctx.quadraticCurveTo(-width*.94,reach*.42,0,reach);
     ctx.quadraticCurveTo(width*.94,reach*.42,width,0);ctx.closePath();ctx.fill();

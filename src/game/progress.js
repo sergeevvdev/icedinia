@@ -95,8 +95,11 @@ function buyPart(state,id) {
 }
 function upgradeOwnedPart(state,part) {
   if(!state.levels[part?.id]) return false;
-  const existing=state.tuned[part.key];
+  const existing=Object.hasOwn(state.tuned,part.key)?state.tuned[part.key]:null;
   if(existing&&existing.id!==part.id) return false;
+  const mounted=state.core.some(row=>[row,...row.sides,...(row.sparks??[])]
+    .some(item=>item?.key===part.key&&item.id===part.id));
+  if(!existing&&!mounted) return false;
   const level=existing?.level??1, cost=upgradePrice(part.id,level);
   if(state.money<cost) return false;
   state.money-=cost;

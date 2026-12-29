@@ -6,7 +6,7 @@ const fs=require('node:fs');
 const path=require('node:path');
 const vm=require('node:vm');
 const {catalog,route,kinds,zoneAt,distanceInMetres}=require('../src/game/campaign');
-const {models,stageGroups,measure,partStats,makeFlight,stepFlight,tickBoost,activate,physicsSettings}=require('../src/game/physics');
+const {models,stageGroups,measure,partStats,makeFlight,stepFlight,tickBoost,activate,softenedAcceleration,physicsSettings}=require('../src/game/physics');
 const {freshProgress,normalizedProgress,buyPart,upgradeOwnedPart,settleFlight,coreValid}=require('../src/game/progress');
 const {build,simulate,playCampaign}=require('../scripts/balance');
 
@@ -61,6 +61,16 @@ test('flight distinguishes mass, tuning and balance, including four nozzles',()=
   stepFlight(f);
   assert.equal(f.flare.size,4);
   assert.equal(f.groups[0].filter(p=>p.kind==='engine'&&p.thrust>6.6).length,1);
+});
+
+test('acceleration tapers above 10 000 m/s without affecting braking',()=>{
+  const units=speed=>speed/physicsSettings.timeScale;
+  assert.equal(softenedAcceleration(units(9.9),8),8);
+  assert.equal(softenedAcceleration(units(10),8),8);
+  const mid=softenedAcceleration(units(14),8);
+  const high=softenedAcceleration(units(20),8);
+  assert(8>mid&&mid>high&&high>0);
+  assert.equal(softenedAcceleration(units(20),-4),-4);
 });
 
 test('five-second booster window and bounded module impulses',()=>{
@@ -136,6 +146,10 @@ test('purchase, one-time reward and continuation are consistent after saving',()
   assert(buyPart(restored,'F02'));
   assert.equal(buyPart(restored,'F02'),false);
   const part={id:'E01',key:'new-engine'};
+  assert.equal(upgradeOwnedPart(restored,part),false);
+  assert(!restored.tuned[part.key]);
+  restored.core=build(starter);
+  restored.core.at(-1).key=part.key;
   for(let i=2;i<=5;i++) {
     assert(upgradeOwnedPart(restored,part));
     assert.equal(restored.tuned[part.key].level,i);

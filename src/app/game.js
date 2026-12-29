@@ -400,8 +400,8 @@ function renderInfo() {
   $('clear').disabled=!state.core.length||readOnly;
   $('workshop-meters').innerHTML=rocketMeters();
   const next=route[zoneAt(state.record)+1];
-  $('mission').innerHTML='<button data-action="map"><span>'+(next?'Дальше':'Свободный полёт')+'</span><b>'+
-    (next?next.name:'Льдиния открыта')+'</b></button>';
+  $('mission').innerHTML='<button data-action="map"><span>Рекорд</span><b id="workshop-record">'+formatHeight(state.record)+'</b>'+
+    '<span>'+(next?'Дальше · '+next.name:'Свободный полёт')+'</span></button>';
   $('skip-tutorial').hidden=!state.tutorial;
   $('developer-badge').hidden=!developer;
 }
@@ -434,8 +434,8 @@ function upgradeStats(model,level) {
     '<div><span class="metric-label">'+label+'</span><div class="metric-numbers"><b>'+short(key,current[key])+'</b>'+
     (level<5?'<span class="metric-arrow">→</span><strong>'+short(key,next[key])+'</strong>':'')+'</div></div></div>').join('');
 }
-function inspectPart(targetKey,justImproved=false,looseId=null) {
-  const part=partByKey(targetKey)??(looseId&&state.levels[looseId]?{id:looseId,key:targetKey}:null);
+function inspectPart(targetKey,justImproved=false) {
+  const part=partByKey(targetKey);
   const model=part&&models[part.id];
   if(!model) return;
   const id=part.id, level=currentLevel(part), cost=costFor(id,level);
@@ -445,8 +445,8 @@ function inspectPart(targetKey,justImproved=false,looseId=null) {
     (level===5?'':'<span class="upgrade-arrow" aria-hidden="true">➜</span><div class="upgrade-display future"><span class="mini">'+art(id,level+1)+'</span>'+
     '<b>Уровень '+(level+1)+'</b></div>')+'</div>';
   const short=cost-state.money;
-  const purchase=level===5?'<span class="max-level">Максимальный уровень</span>':
-    '<button class="clay clay-green upgrade-confirm" data-upgrade="'+targetKey+'" data-upgrade-model="'+id+'" '+(short>0||readOnly?'disabled title="Цена · '+cost+' монет"':'')+'>'+
+  const purchase=level===5?'<button class="clay clay-cream upgrade-confirm" disabled>Максимальный уровень</button>':
+    '<button class="clay clay-green upgrade-confirm" data-upgrade="'+targetKey+'" '+(short>0||readOnly?'disabled title="Цена · '+cost+' монет"':'')+'>'+
     (short>0?'Не хватает '+short:'Улучшить · '+cost)+' '+currency+'</button>';
   modal(labelForPart(part),comparison+'<p class="part-purpose">'+model.description+'</p>'+'<div class="upgrade-metrics">'+upgradeStats(model,level)+'</div>'+
     '<section class="rocket-metrics" aria-labelledby="rocket-metrics-title"><h3 id="rocket-metrics-title">Вся ракета</h3>'+
@@ -510,6 +510,28 @@ function categoryOptions(selected) {
   return [['all','Все детали'],...Object.entries(kinds)].map(([id,name])=>
     '<option value="'+id+'" '+(selected===id?'selected':'')+'>'+name+'</option>').join('');
 }
+function upgradeOptions(id) {
+  const fitted=allParts(state.core);
+  const mounted=new Set(fitted.map(part=>part.key));
+  const parked=Object.entries(state.tuned).filter(([key,part])=>part.id===id&&!mounted.has(key)).map(([key])=>({id,key}));
+  return [...fitted.filter(part=>part.id===id),...parked].map(part=>{
+    const level=currentLevel(part);
+    return {part,level,cost:costFor(id,level)};
+  });
+}
+function inspectFromShop(id) {
+  const options=upgradeOptions(id);
+  const available=options.filter(option=>option.cost<=state.money);
+  if(readOnly||!available.length) return;
+  if(available.length===1) return inspectPart(available[0].part.key);
+  const choices=available.map(option=>{
+    const {part,level,cost}=option;
+    const location=mountByKey(state.core,part.key)?'На ракете':'В лотке';
+    return '<button class="clay clay-cream" data-inspect="'+part.key+'">'+location+' №'+(options.indexOf(option)+1)+
+      ' · уровень '+level+' · '+cost+' '+currency+'</button>';
+  }).join('');
+  modal(models[id].name,'<div class="modal-actions">'+choices+'</div>','pick-upgrade');
+}
 function shop(restore) {
   const scrolled=restore?$('modal').scrollTop:0;
   const group=p=>state.levels[p.id]?'owned':state.record<p.unlock?'locked':'buy';
@@ -523,14 +545,19 @@ function shop(restore) {
   else html+='<div class="shop-shelf">'+[...list].sort((a,b)=>['buy','owned','locked'].indexOf(group(a))-['buy','owned','locked'].indexOf(group(b))).map(p=>{
     const owned=state.levels[p.id], locked=state.record<p.unlock, short=state.money<p.price;
     const hidden=p.secret&&!owned;
-    const label=owned?'К детали':hidden?'Секретная деталь':locked?'До '+route[p.zone].name:short?'Не хватает '+(p.price-state.money)+' '+currency:'Взять за '+p.price+' '+currency;
-    const attribute=owned?'data-show-part="'+p.id+'"':hidden?'disabled':locked?'data-show-stop="'+p.zone+'"':'data-buy="'+p.id+'"';
-    const unavailable=!owned&&!locked&&(short||readOnly)?' disabled title="Цена · '+p.price+' монет"':'';
-    return '<article class="shop-card '+group(p)+'"><div class="shelf-art"><span class="mini '+(hidden?'mystery':'')+'">'+
+    const label=owned?'К детали':hidden?'Секретная деталь':locked?'Рубеж · '+route[p.zone].name:short?'Не хватает '+(p.price-state.money)+' '+currency:'Взять за '+p.price+' '+currency;
+    const attribute=owned?'data-show-part="'+p.id+'"':'data-buy="'+p.id+'"';
+    const unavailable=!owned&&(locked||short||readOnly)?' disabled':'';
+    const options=owned?upgradeOptions(p.id):[];
+    const cost=Math.min(...options.map(option=>option.cost));
+    const canTune=owned&&!readOnly&&cost<=state.money;
+    const upgradeLabel=canTune?'Улучшить':!options.length?'Сначала поставь деталь':!Number.isFinite(cost)?'Максимальный уровень':
+      readOnly?'Улучшить':'Не хватает '+(cost-state.money)+' '+currency;
+    return '<article class="shop-card '+group(p)+'" data-model="'+p.id+'"><div class="shelf-art"><span class="mini '+(hidden?'mystery':'')+'">'+
       (hidden?'<b aria-hidden="true">?</b>':art(p.id,1))+'</span></div><h3>'+(hidden?'Секрет':p.name)+'</h3>'+
       '<span class="part-category">'+kinds[p.kind]+'</span><p>'+(hidden?secretClues[p.id]:p.description)+'</p>'+
       '<button class="clay '+(owned?'clay-cream':locked?'clay-lilac':'clay-green')+'" '+attribute+unavailable+'>'+label+'</button>'+
-      (owned?'<button class="clay clay-cream" data-loose="'+p.id+'">Улучшить</button>':'')+'</article>';
+      (owned?'<button class="clay clay-cream" data-shop-inspect="'+p.id+'" '+(canTune?'':'disabled')+'>'+upgradeLabel+'</button>':'')+'</article>';
   }).join('')+'</div>';
   modal('<span class="clay-icon basket"></span> Лавка деталей',html,'shop');
   $('modal').scrollTop=scrolled;
@@ -701,7 +728,8 @@ function paintFlight(dt=0) {
   }
   const speed=sim.v*campaign.timeScale;
   $('flight-speed').textContent=falling&&!sim.failed?'↓':Math.round(speed*1000).toLocaleString('ru-RU')+' м/с';
-  $('speed-needle').style.setProperty('--needle',(-114+228*clamp(speed/4.6,0,1))+'deg');
+  const topSpeed=campaign.maxVelocity*campaign.timeScale;
+  $('speed-needle').style.setProperty('--needle',(-114+228*Math.sqrt(clamp(speed/topSpeed,0,1)))+'deg');
   const level=campaign.thresholds.filter(n=>sim.u>=n).length;
   $('flight-zone').textContent=elapsed<0?'Космодром':falling&&!sim.failed?'Спуск':campaign.zones[level];
   $('altitude').textContent=formatHeight(sim.u*(1-view.descent));
@@ -801,15 +829,24 @@ function routeRecap(record) {
 let finaleTimer;
 function startFinale(rocket) {
   const {pieces,total,width}=geometry(rocket);
-  const zoom=Math.min(.55,155/Math.max(1,total),140/Math.max(1,width));
+  const zoom=Math.min(.63,168/Math.max(1,total),150/Math.max(1,width));
   const ship=pieces.map(p=>'<span class="piece" style="'+pieceStyle(p)+'">'+
     art(p.id,currentLevel(p),p.side===0)+'</span>').join('');
+  const colors=['#ffd86b','#ff9fc6','#8eeddd','#b6cbff','#fff3bd'];
+  const celebration=Array.from({length:34},(_,i)=>
+    '<i style="--dx:'+(i*79%960-480)+'px;--dy:'+(-85-(i*41%220))+'px;--spin:'+(i*133%600-300)+'deg;'+
+    '--spark:'+colors[i%colors.length]+';--delay:'+(i%7)*.075+'s"></i>').join('');
   modal('Льдиния','<section class="finale '+(reducedMotion()?'quiet':'')+'">'+
     '<div class="finale-space" aria-hidden="true"><div class="finale-ice"></div></div>'+
     '<div class="finale-land" aria-hidden="true"></div>'+
-    '<div class="finale-rocket" aria-hidden="true"><div class="finale-ship" style="--landing-zoom:'+zoom+'">'+ship+'</div>'+
-    '<span class="finale-chute"></span></div>'+
+    '<div class="finale-aurora" aria-hidden="true"></div>'+
+    '<div class="finale-wash" aria-hidden="true"></div>'+
+    '<div class="finale-rocket" style="--rocket-half:'+(zoom*total/2)+'px" aria-hidden="true">'+
+    '<div class="finale-ship" style="--landing-zoom:'+zoom+'">'+ship+'</div>'+
+    '<span class="finale-chute"></span><span class="finale-touchdown"></span></div>'+
+    '<div class="finale-confetti" aria-hidden="true">'+celebration+'</div>'+
     '<div class="finale-title"><h2 id="modal-title">Мы на Льдинии!</h2><p>Свободный полёт открыт</p></div>'+
+    '<div class="finale-prize"><span class="mini">'+art('E09',1)+'</span><strong>Сердце Льдинии</strong></div>'+
     '<button autofocus class="clay clay-cream finale-skip" data-action="skip-finale">К итогам</button></section>','finale');
   syncAudio();
   finaleTimer=setTimeout(finishFinale,18000);
@@ -873,11 +910,11 @@ document.addEventListener('click',event=>{
     if(lastTouchTap.sent) return;
     lastTouchTap.received=true;
   }
-  const {action,part,stored,piece,port,upgrade,upgradeModel,buy,flight,stop,showStop,showPart,loose,devPreset,filter:nextFilter}=button.dataset;
+  const {action,part,stored,piece,port,upgrade,buy,flight,stop,showPart,shopInspect,inspect,devPreset,filter:nextFilter}=button.dataset;
   if(devPreset) {useDeveloperPreset(devPreset);return;}
   if(stop!=null) {selectStop(Number(stop));return;}
-  if(showStop!=null) {mapStop=Number(showStop);mapView();return;}
-  if(loose) {inspectPart(idFor(),false,loose);return;}
+  if(shopInspect) {inspectFromShop(shopInspect);return;}
+  if(inspect) {inspectPart(inspect);return;}
   if(showPart) {
     trayKind='all';closeModal();choose(showPart);
     $('catalog').querySelector('[data-part="'+showPart+'"]')?.scrollIntoView({block:'nearest',inline:'nearest'});
@@ -893,7 +930,7 @@ document.addEventListener('click',event=>{
   if(port!=null) {place(ports[Number(port)]);if(event.detail===0) $('catalog').querySelector('button:not(:disabled)')?.focus();return;}
   if(upgrade) {
     if(event.detail>1) return;
-    const target=partByKey(upgrade)??{id:upgradeModel,key:upgrade};
+    const target=partByKey(upgrade);
     if(!readOnly&&upgradeOwnedPart(state,target)) {
       save();render();effect('reward');inspectPart(target.key,true);
     }

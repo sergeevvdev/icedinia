@@ -35,12 +35,12 @@ const recipes=[
   {name:'Стартовая',ids:[...standard,'F01','E01'],reach:1},
   {name:'Двойная «Искра»',ids:[...standard,'F02','E01'],sparks:2,reach:3},
   {name:'Орбитальная',ids:[...standard,'F02','E02'],sides:{2:pair('B01')},reach:4},
-  {name:'Факел с «Кометами»',ids:[...standard,'F03','E03'],sides:{2:pair('B02')},levels:{E03:2},reach:8},
+  {name:'Факел с «Брызгами»',ids:[...standard,'F03','E03'],sides:{2:pair('B02')},levels:{E03:2},reach:8},
   {name:'Ионная',ids:[...standard,'F04','E05'],sides:{2:pair('B03')},reach:12},
   {name:'Две ступени',ids:[...standard,'F05','E05','D02','F06','E06'],sides:{2:pair('B03'),5:pair('B04')},
-    levels:{F06:2,E06:2},reach:19},
+    levels:{E05:2,F06:2,E06:2},reach:19},
   {name:'Антиграв',ids:[...standard,'F06','E06','D03','F07','E07'],sides:{2:pair('B04'),5:pair('B04')},reach:20},
-  {name:'Льдиния',ids:[...standard,'F07','E07','D02','F08','E08'],levels:{E07:2,E08:2,F08:2},reach:24},
+  {name:'Льдиния',ids:[...standard,'F07','E07','D02','F08','E08'],levels:{E07:3,E08:2,F08:2},reach:24},
 ];
 
 function playCampaign() {
@@ -77,6 +77,7 @@ function playCampaign() {
       earn(definitions[id].price);
       assert(buyPart(state,id));
     }
+    state.core=core;
     for(const part of parts) {
       const level=recipe.levels?.[part.id]??1;
       for(let from=state.tuned[part.key]?.level??1;from<level;from++) {

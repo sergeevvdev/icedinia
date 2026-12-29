@@ -8,7 +8,7 @@ const developerPresets={
     sides:{2:['B03','B03'],5:['B03','B03'],8:['B04','U04']},levels:{E04:2,E05:2,E06:2}},
   failure:{name:'Запуск без двигателя',core:['N01','C01','F01']},
   finale:{name:'Экспедиция к Льдинии',core:['N01','C01','F07','E07','D02','F08','E08'],
-    levels:{E07:2,F08:2,E08:2}},
+    levels:{E07:3,F08:2,E08:2}},
 };
 
 function loadDeveloperPreset(state,name,nextId) {

@@ -3,6 +3,7 @@ from pathlib import Path
 import math
 import re
 import random
+import numpy as np
 from PIL import Image, ImageDraw, ImageFilter
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -12,7 +13,15 @@ CATALOG = (ROOT / "src/game/campaign.js").read_text()
 MODELS = re.findall(r"\['([A-Z]\d\d)','[^']+','(\w+)','#([\da-f]+)'", CATALOG)
 ORIGINALS = {"N01","N03","C01","C03","F01","F02","F03","E01","E02","E03","B01","B02","S01","D01","U01"}
 ZONES = "highsky atmosphere redplanet asteroids giant icegiant systemedge nearstar twins rainbow crystal cluster cometgarden blueabyss galaxy nebulasea unknown frontier".split()
-SIZE = 192
+DESIGN_SIZE = 192
+SCALE = 4
+PART_PIXELS = 480
+PART_SHAPES = {"nose":(89,93),"cabin":(85,113),"tank":(85,115),"engine":(85,102),
+               "boost":(31,97),"fin":(49,52),"joint":(87,26),"module":(33,47),"hull":(91,95)}
+GENERATED_DESIGNS = {"B02","C02","E04","F03"}
+EXTRA_DESIGNS = {"N03","U01"}
+OPTIONAL_ART = ROOT / "src/assets/art-references"
+
 SILVER = (167,183,187)
 GOLD = (224,170,93)
 BLACK = (48,54,68)
@@ -31,20 +40,56 @@ def shade(color, factor, gloss=0):
     return lit
 
 
+class ModelDraw:
+    """Work in the model's drawing coordinates on a supersampled canvas."""
+    def __init__(self, image):
+        self.image = image
+        self.draw = ImageDraw.Draw(image)
+
+    def coordinates(self, values):
+        return tuple(self.coordinates(value) if isinstance(value, (tuple,list)) else round(value*SCALE) for value in values)
+
+    def shape(self, method, xy, **kwargs):
+        if "width" in kwargs:
+            kwargs["width"] *= SCALE
+        getattr(self.draw, method)(self.coordinates(xy), **kwargs)
+
+    def ellipse(self, xy, **kwargs):
+        self.shape("ellipse", xy, **kwargs)
+
+    def polygon(self, xy, **kwargs):
+        self.shape("polygon", xy, **kwargs)
+
+    def line(self, xy, **kwargs):
+        self.shape("line", xy, **kwargs)
+
+    def arc(self, xy, start, end, **kwargs):
+        self.shape("arc", xy, start=start, end=end, **kwargs)
+
+    def rounded_rectangle(self, xy, radius, **kwargs):
+        self.shape("rounded_rectangle", xy, radius=radius*SCALE, **kwargs)
+
+
 def lathe(draw, profile, color, center=96):
-    """Paint a revolved profile with directional light and rim bevels."""
-    for (start,r0),(end,r1) in zip(profile,profile[1:]):
-        for y in range(start,end+1):
-            t=(y-start)/max(1,end-start)
-            radius=round(r0+(r1-r0)*t)
-            for x in range(-radius,radius+1):
-                u=x/max(1,radius)
-                normal=math.sqrt(max(0,1-u*u))
-                light=.54+.5*normal-.23*u
-                gloss=18*math.exp(-((u+.42)/.26)**2)
-                if y==start or x in (-radius,radius):
-                    light *= .82
-                draw.point((center+x,y),shade(color,light,gloss))
+    """Render a cylindrical surface at the actual sample resolution."""
+    ys, radii = zip(*profile)
+    left = max(0, math.floor((center-max(radii)-1)*SCALE))
+    right = min(draw.image.width, math.ceil((center+max(radii)+1)*SCALE))
+    top = max(0, math.floor(ys[0]*SCALE))
+    bottom = min(draw.image.height, math.ceil((ys[-1]+.5)*SCALE))
+    y = (np.arange(top,bottom,dtype=np.float32)+.5)/SCALE
+    x = (np.arange(left,right,dtype=np.float32)+.5)/SCALE-center
+    radius = np.interp(y,ys,radii).astype(np.float32)
+    u = x[None,:]/np.maximum(.05,radius[:,None])
+    normal = np.sqrt(np.maximum(0,1-u*u))
+    surface = .49+.52*normal-.23*u
+    gloss = 21*np.exp(-((u+.42)/.24)**2)+7*np.exp(-((u-.83)/.11)**2)
+    rim = np.clip(np.minimum(y-ys[0],ys[-1]+.5-y)/2.5,0,1)
+    surface *= .87+.13*rim[:,None]
+    rgba = np.empty((*surface.shape,4),dtype=np.uint8)
+    rgba[:,:,:3] = np.clip(surface[:,:,None]*np.asarray(color)+gloss[:,:,None],0,255)
+    rgba[:,:,3] = np.clip((radius[:,None]-np.abs(x[None,:]))*SCALE+.5,0,1)*255
+    draw.image.alpha_composite(Image.fromarray(rgba),(left,top))
 
 
 def band(draw, y, width, color, height=8, center=96):
@@ -61,7 +106,7 @@ def rivets(draw, points):
 def window(draw, box, color):
     x,y,x1,y1=box
     draw.ellipse((x-5,y-5,x1+5,y1+5),fill=BLACK,outline=(226,198,144),width=4)
-    for yy in range(y,y1+1):
+    for yy in np.linspace(y,y1,(y1-y)*SCALE+1):
         gradient=mix(mix(color,(218,248,247),.43),mix(color,BLACK,.74),(yy-y)/(y1-y))
         dy=(yy-(y+y1)/2)/((y1-y)/2)
         r=(x1-x)/2*math.sqrt(max(0,1-dy*dy))
@@ -78,15 +123,20 @@ def crystal(draw, x, y, w, h, color):
 
 
 def make_model(identifier, kind, color, level):
-    image=Image.new("RGBA",(192,192))
-    draw=ImageDraw.Draw(image)
+    image=Image.new("RGBA",(DESIGN_SIZE*SCALE,DESIGN_SIZE*SCALE))
+    draw=ModelDraw(image)
     number=int(identifier[1:])
     metal=mix(color,SILVER,.63)
     trim=mix(color,GOLD,.67) if number%2 else metal
     if kind=="nose":
-        top={2:34,4:7,5:14}[number]
-        neck={2:39,4:17,5:29}[number]
+        top={2:34,3:24,4:7,5:14}[number]
+        neck={2:39,3:22,4:17,5:29}[number]
         lathe(draw,[(top,2),(top+8,15),(77,neck),(132,69),(176,72)],color)
+        if number==3:
+            for x, tip in [(81,(72,8)),(96,(90,2)),(107,(122,8))]:
+                draw.polygon([(x-8,43),tip,(x+9,35),(x+11,59)],fill=(102,165,94),outline=(67,111,59),width=2)
+            for x,y,w in [(72,98,25),(103,119,38),(46,145,30),(109,155,35)]:
+                draw.arc((x,y-8,x+w,y+13),18,166,fill=(178,82,39),width=2)
         if number==5:
             for x, direction in [(40,-1),(152,1)]:
                 draw.polygon([(96,62),(x,110),(x+18*direction,171),(96,155)],fill=shade(color,.8),outline=GOLD,width=2)
@@ -132,15 +182,35 @@ def make_model(identifier, kind, color, level):
         band(draw,19,upper,trim,14)
         band(draw,166,foot,trim,12)
         draw.ellipse((98-foot,176,94+foot,189),fill=BLACK,outline=shade(color,1.2,15),width=3)
-        if number in (7,8,9):
-            crystal(draw,96,73,23,37,mix(color,(77,237,253),.44))
+        if number==6:
+            # Braided pipes and a bright plasma collar distinguish this engine even in the tray.
+            for x in (37,155):
+                draw.rounded_rectangle((x-9,38,x+9,134),8,fill=shade(metal,.72),outline=shade(metal,1.1,14),width=2)
+                draw.line((x-3,46,x-3,127),fill=(160,231,241),width=3)
+            window(draw,(71,51,121,94),(95,187,224))
+        elif number==7:
+            # A floating sphere between magnet rails, with a large, open contact ring.
+            draw.rounded_rectangle((41,41,151,108),24,fill=(64,50,91),outline=(159,133,203),width=4)
+            window(draw,(66,46,124,101),(140,106,210))
+            for y in (46,100,124):
+                draw.arc((34,y-7,158,y+14),8,171,fill=(197,168,236),width=5)
+        elif number==8:
+            # A cast gold star and three mica fins give the flagship its own profile.
+            for x in (43,149):
+                draw.polygon([(x-16,40),(x+12,55),(x+14,105),(x-10,134),(x-20,93)],
+                             fill=(167,117,54),outline=(233,182,95),width=3)
+            star=[(96+math.sin(i*math.pi/5)*(34 if i%2==0 else 17),
+                   72-math.cos(i*math.pi/5)*(34 if i%2==0 else 17)) for i in range(10)]
+            draw.polygon(star,fill=(255,217,129),outline=(165,107,48),width=3)
+        elif number==9:
+            crystal(draw,96,71,26,43,(111,219,244))
         else:
             for x in [65,96,127]:
                 draw.rounded_rectangle((x-4,51,x+4,91),3,fill=mix(color,(231,248,244),.69),outline=shade(color,.5))
         if number in (6,7,9):
             band(draw,120,51,mix(color,(89,216,255),.58),8)
     elif kind=="boost":
-        if number==5:
+        if number in (2,5):
             profile=[(10,27),(24,35),(48,26),(65,32),(75,64),(143,66),(161,44)]
         else:
             tip={3:42,4:24,6:8}[number]
@@ -150,7 +220,16 @@ def make_model(identifier, kind, color, level):
         band(draw,108,66,trim,14)
         band(draw,173,53,trim,11)
         draw.ellipse((46,178,146,189),fill=BLACK,outline=shade(color,1.13),width=2)
-        draw.polygon([(107,53),(80,88),(98,88),(85,114),(117,76),(101,76)],fill=shade(color,1.16,31))
+        if number in (2,5):
+            band(draw,39,28,metal,12)
+            for x,y,r in [(81,83,8),(112,68,6),(117,103,10),(66,119,5)]:
+                draw.ellipse((x-r,y-r,x+r,y+r),outline=(179,238,222),width=2)
+        elif number==3:
+            for y in (57,87):
+                band(draw,y,62,(78,64,76),11)
+            window(draw,(82,56,112,88),(247,177,71))
+        else:
+            draw.polygon([(107,53),(80,88),(98,88),(85,114),(117,76),(101,76)],fill=shade(color,1.16,31))
     elif kind=="fin":
         points={2:[(10,38),(91,48),(179,145),(32,164),(12,147)],
                 3:[(8,33),(100,44),(184,109),(142,111),(160,158),(100,132),(66,172),(10,145)],
@@ -175,6 +254,13 @@ def make_model(identifier, kind, color, level):
         if number in (2,3):
             draw.rounded_rectangle((57,68,135,126),9,fill=shade(color,.77),outline=shade(metal,1.25,8),width=3)
             rivets(draw,[(62,75),(130,75),(62,120),(130,120)])
+        if number==1:
+            # Pull tab and an embossed fish on the tiny metal can.
+            draw.rounded_rectangle((57,67,135,125),11,fill=(227,169,100),outline=(248,207,139),width=2)
+            draw.ellipse((74,81,111,108),fill=(111,155,160),outline=(57,83,94),width=2)
+            draw.polygon([(104,95),(124,82),(124,110)],fill=(111,155,160),outline=(57,83,94),width=2)
+            draw.ellipse((81,89,86,94),fill=(52,65,68))
+            draw.ellipse((82,16,112,29),outline=(236,218,162),width=4)
         if number==4:
             crystal(draw,97,96,38,47,color)
             crystal(draw,54,111,12,22,mix(color,SILVER,.38))
@@ -184,7 +270,12 @@ def make_model(identifier, kind, color, level):
         band(draw,21,62,trim,13)
         band(draw,148,62,trim,14)
         accent=mix(color,(195,251,253),.55)
-        if number in (3,4):
+        if number==1:
+            draw.rounded_rectangle((45,35,147,153),14,fill=(77,95,67),outline=trim,width=4)
+            coil=[(96+42*math.cos(i*math.pi/19),45+i*.77) for i in range(137)]
+            draw.line(coil,fill=(78,63,54),width=12)
+            draw.line(coil,fill=(229,187,109),width=8)
+        elif number in (3,4):
             draw.ellipse((30,46,160,139),fill=BLACK,outline=trim,width=6)
             draw.ellipse((40,54,150,131),outline=accent,width=8)
             draw.arc((43,52,148,132),190,280,fill=(236,255,254),width=4)
@@ -199,7 +290,7 @@ def make_model(identifier, kind, color, level):
         # Keep the outline and hard points stable and add visible hardware inside it.
         alpha=image.getchannel("A")
         overlay=Image.new("RGBA",image.size)
-        tune=ImageDraw.Draw(overlay)
+        tune=ModelDraw(overlay)
         level_trim=mix(trim,(236,223,174),.38)
         add_y=139 if kind in {"nose","cabin"} else 43 if kind in {"boost","engine","joint"} else 143
         band(tune,add_y,69,level_trim,7+level*2)
@@ -219,7 +310,39 @@ def make_model(identifier, kind, color, level):
         image.paste(overlay,(0,0),Image.composite(overlay.getchannel("A"),Image.new("L",image.size),alpha))
     # Trim the transparent canvas so the geometry uses the full rendered outline.
     image=image.crop(image.getbbox())
-    return image.resize((144,144),Image.Resampling.LANCZOS)
+    return fitted_part(image,kind)
+
+
+def fitted_part(image,kind):
+    width,height=PART_SHAPES[kind]
+    unit=PART_PIXELS/max(width,height)
+    target=round(width*unit),round(height*unit)
+    return image.resize(target,Image.Resampling.LANCZOS)
+
+
+def model_variants(image,kind,color):
+    """Tune the generated models with care to preserve the outline and hard points."""
+    image=image.crop(image.getbbox()).resize((DESIGN_SIZE*SCALE,DESIGN_SIZE*SCALE),Image.Resampling.LANCZOS)
+    yield fitted_part(image,kind)
+    for level in range(2,6):
+        result=image.copy()
+        accent=mix(color,GOLD,.48)
+        overlay=Image.new("RGBA",image.size)
+        tool=ModelDraw(overlay)
+        position={"boost":114,"tank":142,"cabin":144,"engine":46}[kind]
+        band(tool,position,61,accent,6+level*2)
+        rivets(tool,[(59,position+6),(96,position+6),(133,position+6)])
+        if level>=3:
+            for x in (44,148):
+                tool.rounded_rectangle((x-5,81,x+5,128),4,fill=SILVER,outline=shade(accent,.68),width=2)
+        if level>=4:
+            glow=mix(color,(217,247,247),.74)
+            for x in (46,146):
+                tool.rounded_rectangle((x-2,88,x+2,117),2,fill=glow)
+        if level>=5:
+            band(tool,position+16,60,mix(color,(244,219,139),.66),5)
+        result.paste(overlay,(0,0),Image.composite(overlay.getchannel("A"),Image.new("L",image.size),image.getchannel("A")))
+        yield fitted_part(result,kind)
 
 
 def world(key, index):
@@ -227,35 +350,39 @@ def world(key, index):
     hue=[(104,195,231),(108,170,224),(224,117,72),(162,147,157),(232,181,113),(133,222,215),
          (100,103,188),(254,190,115),(209,171,148),(204,126,206),(107,225,230),(194,173,241),
          (117,193,255),(87,127,245),(199,161,233),(138,114,208),(160,202,240),(235,215,177)][index]
-    image=Image.new("RGBA",(256,256))
-    draw=ImageDraw.Draw(image)
+    texture_size=768
+    image=Image.new("RGBA",(256*SCALE,256*SCALE))
     if index in (3,10):
+        draw=ModelDraw(image)
         for j in range(8):
             x,y=rng.randint(43,218),rng.randint(44,211)
             crystal(draw,x,y,rng.randint(7,22),rng.randint(12,47),mix(hue,(223,236,230),j/15))
-        return image.resize((192,192),Image.Resampling.LANCZOS)
+        return image.resize((texture_size,texture_size),Image.Resampling.LANCZOS)
     cloud=index in (9,11,12,13,14,15,16,17)
-    orb=(128,126,90 if not cloud else 96)
-    pixels=image.load()
-    for y in range(256):
-        for x in range(256):
-            px=(x-orb[0])/orb[2]
-            py=(y-orb[1])/orb[2]
-            radius=math.hypot(px,py)
-            if cloud:
-                drift=math.sin(5.3*px+6*py)+.5*math.sin(11*px-8*py)+.3*math.sin(23*px+py*29)
-                light=max(0,1-radius)**1.4
-                alpha=int(min(1,(.54+.35*drift)*light*1.7)*255)
-                if alpha>0: pixels[x,y]=(*shade(hue,.8+light*.23+drift*.19,17),alpha)
-            elif radius<1:
-                z=math.sqrt(1-radius*radius)
-                light=max(.12,.79*z-.38*px-.37*py)
-                bands=math.sin(18*py+math.sin(7*px)*.65+py*px*4)
-                grain=math.sin(px*54)*math.sin(py*69)*.02
-                rgb=shade(hue,.39+light*.67+(.14*bands if index in (2,4,5) else .045*bands)+grain,12)
-                pixels[x,y]=(*rgb,int(min(1, (1-radius)*45)*255))
+    grid=np.linspace(0,256,texture_size,endpoint=False,dtype=np.float32)
+    radius=96 if cloud else 90
+    px=(grid[None,:]-128)/radius
+    py=(grid[:,None]-126)/radius
+    distance=np.hypot(px,py)
+    rgba=np.empty((texture_size,texture_size,4),dtype=np.uint8)
+    if cloud:
+        drift=np.sin(5.3*px+6*py)+.5*np.sin(11*px-8*py)+.3*np.sin(23*px+py*29)
+        light=np.maximum(0,1-distance)**1.4
+        alpha=np.clip((.54+.35*drift)*light*1.7,0,1)
+        luminance=.8+light*.23+drift*.19
+    else:
+        z=np.sqrt(np.maximum(0,1-distance**2))
+        light=np.maximum(.12,.79*z-.38*px-.37*py)
+        bands=np.sin(18*py+np.sin(7*px)*.65+py**2*4)
+        spectral=.14 if index in (2,4,5) else .045
+        grain=np.sin(px*54)*np.sin(py*69)*.02
+        luminance=.39+light*.67+spectral*bands+grain
+        alpha=np.clip((1-distance)*radius*texture_size/256,0,1)
+    rgba[:,:,:3]=np.clip(luminance[:,:,None]*hue+(17 if cloud else 12),0,255)
+    rgba[:,:,3]=alpha*255
+    image=Image.fromarray(rgba).resize((256*SCALE,256*SCALE),Image.Resampling.LANCZOS)
     if cloud or index in (6,7,8):
-        draw=ImageDraw.Draw(image)
+        draw=ModelDraw(image)
         for j in range(38 if cloud else 15):
             x,y=rng.randint(26,230),rng.randint(22,231)
             if math.hypot(x-128,y-128)>109: continue
@@ -266,8 +393,7 @@ def world(key, index):
                 draw.line((x-15,y,x+15,y),fill=(*hue,147),width=2)
                 draw.line((x,y-15,x,y+15),fill=(*hue,147),width=2)
                 draw.ellipse((x-r,y-r,x+r,y+r),fill=(255,248,209,255))
-    return image.resize((192,192),Image.Resampling.LANCZOS)
-
+    return image.resize((texture_size,texture_size),Image.Resampling.LANCZOS)
 
 def tundra():
     rng=random.Random(822)
@@ -302,19 +428,39 @@ def tundra():
     image.convert("RGB").save(SPRITES/"ldinia-surface.webp",quality=83)
 
 
-for identifier,kind,hexcode in MODELS:
-    if identifier not in ORIGINALS:
-        for level in range(1,6):
-            make_model(identifier,kind,palette(hexcode),level).save(SPRITES/f"{identifier.lower()}-{level}.webp",quality=88)
-for index,key in enumerate(ZONES):
-    world(key,index).save(SPRITES/f"{key}.webp",quality=87)
-tundra()
+def render_parts():
+    for identifier,kind,hexcode in MODELS:
+        if identifier in ORIGINALS and identifier not in EXTRA_DESIGNS|GENERATED_DESIGNS:
+            continue
+        reference=OPTIONAL_ART/f"{identifier.lower()}.webp"
+        if identifier in GENERATED_DESIGNS and reference.exists():
+            variants=model_variants(Image.open(reference).convert("RGBA"),kind,palette(hexcode))
+        else:
+            # Existing sheets remain available until their replacements are supplied.
+            if identifier in GENERATED_DESIGNS and (identifier in ORIGINALS or identifier=="E04"):
+                continue
+            variants=(make_model(identifier,kind,palette(hexcode),level) for level in range(1,6))
+        for level,image in enumerate(variants,1):
+            image.save(SPRITES/f"{identifier.lower()}-{level}.webp",quality=90,method=4)
 
-paths={key:f"assets/sprites/campaign/{key}.webp" for key in [*ZONES,"ldinia-surface"]}
-for identifier,_,_ in MODELS:
-    if identifier not in ORIGINALS:
+
+def write_manifest():
+    paths={key:f"assets/sprites/campaign/{key}.webp" for key in [*ZONES,"ldinia-surface"]}
+    for identifier,_,_ in MODELS:
         for level in range(1,6):
             key=f"{identifier.lower()}-{level}"
-            paths[key]=f"assets/sprites/campaign/{key}.webp"
-js=ROOT/"src/assets/campaign-art.js"
-js.write_text("const campaignArtwork = {\n"+"".join(f"  '{key}':'{value}',\n" for key,value in paths.items())+"};\n","utf-8")
+            if (SPRITES/f"{key}.webp").exists():
+                paths[key]=f"assets/sprites/campaign/{key}.webp"
+    js=ROOT/"src/assets/campaign-art.js"
+    js.write_text("const campaignArtwork = {\n"+"".join(f"  '{key}':'{value}',\n" for key,value in paths.items())+"};\n","utf-8")
+
+
+if __name__=="__main__":
+    import sys
+    if "--worlds" in sys.argv:
+        for index,key in enumerate(ZONES):
+            world(key,index).save(SPRITES/f"{key}.webp",quality=88)
+        tundra()
+    else:
+        render_parts()
+    write_manifest()

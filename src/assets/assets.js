@@ -8,4 +8,6 @@ const artworkFiles = {
   exhaust:'assets/sprites/exhaust.webp',
   recordaward:'assets/sprites/recordaward.webp',
   parachute:'assets/sprites/parachute.webp', enginefire:'assets/sprites/enginefire.webp', balloon:'assets/sprites/balloon.webp', glider:'assets/sprites/glider.webp', orbital:'assets/sprites/orbital.webp', probe:'assets/sprites/probe.webp',
+  iceShard:'assets/sprites/ice-shard.webp',
+  ldiniaFinale:'assets/sprites/ldinia-finale.webp',
 };

@@ -40,6 +40,7 @@ test('assemble a rocket and complete a real starter flight',async({page})=>{
   await expect(action(page,'return')).toBeVisible();
   await action(page,'return').click();
   await expect(page.locator('#coins')).toHaveText('40');
+  await expect(page.locator('#workshop-record')).not.toHaveText('0 м');
   await action(page,'shop').click();
   await expect(page.locator('[data-buy="F02"]')).toContainText('Не хватает 30');
   await page.locator('#shop-category').selectOption('tank');
@@ -112,11 +113,12 @@ test('all route stops, shop purchase, audio preferences and tab protection',asyn
 });
 
 test('first Ldinia flight settles the finale once and restores the blueprint',async({page})=>{
+  await page.emulateMedia({reducedMotion:'no-preference'});
   const progress=freshProgress();
   progress.core=build(['N01','C01','F07','E07','D02','F08','E08']);
   for(const part of progress.core) {
     progress.levels[part.id]=1;
-    if(['F08','E08','E07'].includes(part.id)) progress.tuned[part.key]={id:part.id,level:2};
+    if(['F08','E08','E07'].includes(part.id)) progress.tuned[part.key]={id:part.id,level:part.id==='E07'?3:2};
   }
   progress.record=712;
   progress.audio.muted=true;
@@ -135,6 +137,21 @@ test('first Ldinia flight settles the finale once and restores the blueprint',as
   await action(page,'launch').click();
   await runCore();
   await expect(page.getByRole('heading',{name:'Мы на Льдинии!'})).toBeVisible();
+  await expect(page.locator('.finale-confetti i')).toHaveCount(34);
+  await expect(page.locator('.finale-prize')).toContainText('Сердце Льдинии');
+  const shots=await page.locator('.finale').evaluate(async scene=>{
+    const land=scene.querySelector('.finale-land');
+    const animation=land.getAnimations()[0];
+    animation.pause();
+    await animation.ready;
+    animation.currentTime=1000;
+    const orbit=Number(getComputedStyle(land).opacity);
+    animation.currentTime=11000;
+    return {orbit,land:Number(getComputedStyle(land).opacity),surface:getComputedStyle(land).backgroundImage};
+  });
+  expect(shots.orbit).toBe(0);
+  expect(shots.land).toBe(1);
+  expect(shots.surface).toContain('ldinia-finale.webp');
   const finished=await browserSave(page);
   expect(finished.freeMode).toBe(true);
   expect(finished.pendingResult.finaleBonus).toBe(1000);
@@ -222,4 +239,63 @@ test('developer controls test the campaign without writing into its save',async(
   await expect(page.locator('#coins')).toHaveText('7');
   await expect(page.locator('#assembly [data-piece]')).toHaveCount(4);
   expect(await browserSave(page)).toEqual(before);
+});
+
+test('shop disables locked purchases and only opens an upgrade for a real instance',async({page})=>{
+  const progress=freshProgress();
+  progress.core=build(starter);
+  progress.record=8;
+  progress.money=30;
+  await seed(page,progress);
+  await page.goto('/');
+  await action(page,'shop').click();
+  const tank=page.locator('[data-buy="F02"]');
+  await expect(tank).toBeDisabled();
+  await expect(tank).toContainText('Не хватает 40');
+  const locked=page.locator('[data-buy="E08"]');
+  await expect(locked).toBeDisabled();
+  await expect(locked).toContainText('Рубеж');
+  await expect(page.locator('[data-buy="E09"]')).toBeDisabled();
+
+  const unplaced=page.locator('[data-shop-inspect="B01"]');
+  await expect(unplaced).toBeDisabled();
+  await expect(unplaced).toContainText('Сначала поставь деталь');
+  await page.locator('[data-shop-inspect="E01"]').click();
+  await page.locator('[data-upgrade="part-3"]').click();
+  await expect(page.getByRole('dialog')).toContainText('Уровень 2');
+  await expect(page.locator('[data-upgrade="part-3"]')).toBeDisabled();
+  const progressAfter=await browserSave(page);
+  expect(progressAfter.money).toBe(5);
+  expect(progressAfter.tuned).toEqual({'part-3':{id:'E01',level:2}});
+});
+
+test('all 250 part and upgrade sprites decode at high density',async({browser})=>{
+  test.setTimeout(60_000);
+  const context=await browser.newContext({viewport:{width:1440,height:900},deviceScaleFactor:2});
+  try {
+    const page=await context.newPage();
+    await page.goto('http://127.0.0.1:4201/');
+    const assets=await page.evaluate(async ()=>{
+      const template=document.createElement('template');
+      const results=[];
+      for(const model of catalog) {
+        for(let level=1;level<=5;level++) {
+          template.innerHTML=art(model.id,level);
+          const sprite=template.content.querySelector('.sprite');
+          const variable=sprite.style.getPropertyValue('--sprite');
+          const name=variable.slice('var(--asset-'.length,-1);
+          const image=new Image();
+          image.src=allArtwork[name];
+          try {await image.decode();}
+          catch(error) {throw new Error(model.id+' / '+level+' · '+image.src,{cause:error});}
+          results.push({part:model.id,level,path:image.src,width:image.naturalWidth,height:image.naturalHeight});
+        }
+      }
+      return results;
+    });
+    expect(assets).toHaveLength(250);
+    // Store art is at most 167 CSS px per side. The original source has at least 2× detail.
+    const short=assets.filter(asset=>Math.max(asset.width,asset.height)<334);
+    expect(short).toEqual([]);
+  } finally {await context.close();}
 });
