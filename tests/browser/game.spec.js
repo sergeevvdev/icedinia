@@ -345,7 +345,7 @@ test('the animated guide points to the tray, the mount and launch in order',asyn
   await expect(action(page,'launch')).not.toHaveClass(/guided-launch/);
 });
 
-test('the native body and variable-width engine row keep their proportions in flight',async({page})=>{
+test('the tall soda tank and its couplers carry over from workshop to flight',async({page})=>{
   const progress=freshProgress();
   progress.tutorial=false;
   progress.core=build(['N03','C02','F03','E01'],{2:['B02']},4);
@@ -369,6 +369,11 @@ test('the native body and variable-width engine row keep their proportions in fl
     }));
   });
   expect(references.every(value=>value<.01)).toBe(true);
+  await action(page,'shop').click();
+  const sodaArt=page.locator('.shop-card').filter({has:page.getByRole('heading',{name:'Космолимонад',exact:true})}).locator('.sprite');
+  await expect(sodaArt).toBeVisible();
+  await expect(sodaArt).toHaveCSS('background-size','contain');
+  await action(page,'close').click();
   const before=await page.evaluate(()=>{
     const boxes=[...document.querySelectorAll('#assembly [data-build-key]')].map(button=>({
       width:button.offsetWidth,height:button.offsetHeight,
@@ -376,10 +381,24 @@ test('the native body and variable-width engine row keep their proportions in fl
     }));
     const layout=geometry(state.core);
     const engine=layout.pieces.filter(piece=>piece.id==='E01');
-    return {boxes,gaps:engine.slice(1).map((part,i)=>part.x-engine[i].x-engine[i].w),
+    const cabin=layout.pieces.find(piece=>piece.id==='C02');
+    const tank=layout.pieces.find(piece=>piece.id==='F03');
+    const couplers=rocketCouplers(layout);
+    return {boxes,tankRatio:tank.w/tank.h,tankHeight:tank.h,cabinHeight:cabin.h,
+      couplers:couplers.map(({kind,x,y,w,h})=>({kind,x,y,w,h})),
+      connected:couplers.every(link=>link.ends.every(key=>{
+        const piece=layout.axis.find(part=>part.key===key)??layout.pieces.find(part=>part.key===key);
+        return link.x<piece.x+piece.w&&link.x+link.w>piece.x&&link.y<piece.y+piece.h&&link.y+link.h>piece.y;
+      })),
+      gaps:engine.slice(1).map((part,i)=>part.x-engine[i].x-engine[i].w),
       totalWidth:engine.at(-1).x+engine.at(-1).w+engine[0].x};
   });
   expect(before.boxes.every(box=>box.shape==='contain')).toBe(true);
+  expect(before.tankRatio).toBeCloseTo(310/593,2);
+  expect(before.tankHeight).toBeGreaterThan(before.cabinHeight*1.3);
+  expect(before.connected).toBe(true);
+  expect(before.couplers.map(link=>link.kind)).toEqual(['core','core','core','side']);
+  await expect(page.locator('#assembly .rocket-coupler')).toHaveCount(4);
   expect(before.gaps.every(gap=>Math.abs(gap-8)<.01)).toBe(true);
   expect(before.totalWidth).toBeCloseTo(0,4);
   await action(page,'launch').click();
@@ -388,4 +407,83 @@ test('the native body and variable-width engine row keep their proportions in fl
     width:piece.offsetWidth,height:piece.offsetHeight,shape:getComputedStyle(piece.querySelector('.sprite')).backgroundSize,
   })));
   expect(inFlight).toEqual(before.boxes);
+  await expect(page.locator('#f-rocket .rocket-coupler')).toHaveCount(4);
+  const flightCouplers=await page.evaluate(()=>attempt.rocket.links.map(({kind,x,y,w,h})=>({kind,x,y,w,h})));
+  expect(flightCouplers).toEqual(before.couplers);
+});
+
+test.describe('retina flight',()=>{
+  test.use({deviceScaleFactor:2});
+
+  test('launches keep exhaust within budget and release the canvases between flights',async({page})=>{
+    test.setTimeout(45_000);
+    await page.setViewportSize({width:1600,height:1000});
+    await page.emulateMedia({reducedMotion:'no-preference'});
+    await page.goto('/?dev=1');
+    await page.locator('#dev-speed').selectOption('3');
+    await page.locator('[data-dev-preset="cluster"]').click();
+
+    await action(page,'launch').click();
+    await page.waitForFunction(()=>attempt?.sim.flare.size>=4&&attempt.visuals.particles.length>0);
+    const ignition=await page.evaluate(()=>{
+      const pixels=id=>{
+        const canvas=document.getElementById(id);
+        return canvas.width*canvas.height;
+      };
+      return {
+        flames:attempt.sim.flare.size,
+        particles:attempt.visuals.particles.length,
+        clouds:attempt.visuals.particles.filter(p=>smokeParticle(p.kind)).length,
+        world:pixels('flight-world'),rear:pixels('sky'),front:pixels('flight-front'),
+      };
+    });
+    expect(ignition.flames).toBeGreaterThanOrEqual(4);
+    expect(ignition.clouds).toBeGreaterThan(0);
+    expect(ignition.particles).toBeLessThanOrEqual(100);
+    expect(ignition.clouds).toBeLessThanOrEqual(42);
+    expect(ignition.world).toBeLessThanOrEqual(1_850_000);
+    expect(ignition.rear).toBeLessThanOrEqual(780_000);
+    expect(ignition.front).toBeLessThanOrEqual(720_000);
+
+    await action(page,'pause').click();
+    await expect(page.locator('#countdown')).toHaveText('Пауза');
+    const pausedAt=await page.evaluate(()=>attempt.sim.t);
+    await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+    expect(await page.evaluate(()=>attempt.sim.t)).toBe(pausedAt);
+    await action(page,'pause').click();
+    await expect(action(page,'return')).toBeVisible({timeout:25_000});
+    await action(page,'return').click();
+    expect(await page.locator('#flight canvas').evaluateAll(layers=>layers.map(layer=>[layer.width,layer.height])))
+      .toEqual([[1,1],[1,1],[1,1]]);
+
+    await action(page,'launch').click();
+    await page.waitForFunction(()=>attempt?.sim.flare.size>=4&&attempt.visuals.particles.length>0);
+    await expect(action(page,'return')).toBeVisible({timeout:25_000});
+    await action(page,'return').click();
+    await expect(action(page,'launch')).toBeEnabled();
+  });
+});
+
+test('sustained slow frames simplify effects while keeping the rocket moving',async({page})=>{
+  await page.goto('/?dev=1');
+  await page.locator('[data-dev-preset="cluster"]').click();
+  await action(page,'launch').click();
+  const result=await page.evaluate(()=>{
+    const visuals=attempt.visuals;
+    const early=[.070,.070,.070];
+    for(const delta of early) visuals.adjustEffects(delta,true);
+    const duringCountdown=visuals.compact;
+    for(const delta of early) visuals.adjustEffects(delta,false);
+    return {duringCountdown,compact:visuals.compact,hidden:visuals.front.canvas.hidden};
+  });
+  expect(result).toEqual({duringCountdown:false,compact:true,hidden:true});
+  await page.waitForFunction(()=>attempt?.sim.u>.3&&attempt.visuals.particles.length>0);
+  const metrics=await page.evaluate(()=>({
+    clouds:attempt.visuals.particles.filter(p=>smokeParticle(p.kind)).length,
+    rear:$('sky').width*$('sky').height,
+    front:$('flight-front').width*$('flight-front').height,
+  }));
+  expect(metrics.clouds).toBeLessThanOrEqual(20);
+  expect(metrics.rear).toBeLessThanOrEqual(380_000);
+  expect(metrics.front).toBe(1);
 });

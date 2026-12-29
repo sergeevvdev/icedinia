@@ -6,6 +6,7 @@ function flightImage(name) {
   if(!source) return null;
   if(!flightImages[name]) {
     const image=new Image();
+    image.decoding='async';
     image.src=source;
     flightImages[name]=image;
   }
@@ -34,26 +35,31 @@ function sceneAltitude(distance) {
 const wrap=(value,length)=>((value%length)+length)%length;
 const noise=(i)=>wrap(Math.sin(i*81.9132+4.179)*34803.93,1);
 
-function flightContexts(names) {
-  const w=document.documentElement.clientWidth, h=innerHeight, ratio=Math.min(devicePixelRatio,2);
-  const contexts=names.map(name=>{
-    const canvas=document.getElementById(name);
-    if(canvas.width!==Math.round(w*ratio)||canvas.height!==Math.round(h*ratio)) {
-      canvas.width=Math.round(w*ratio);
-      canvas.height=Math.round(h*ratio);
-    }
-    const ctx=canvas.getContext('2d');
-    ctx.setTransform(ratio,0,0,ratio,0,0);
-    ctx.imageSmoothingQuality='high';
-    ctx.clearRect(0,0,w,h);
-    return ctx;
-  });
-  return {w,h,contexts};
+function flightLayer(id,maxPixels,maxRatio,opaque=false) {
+  const canvas=document.getElementById(id);
+  const ctx=canvas.getContext('2d',{alpha:!opaque});
+  return {canvas,ctx,maxPixels,maxRatio,opaque};
+}
+
+function prepareLayer(layer,w,h) {
+  const {canvas,ctx}=layer;
+  if(!ctx||ctx.isContextLost?.()) return null;
+  const ratio=Math.min(devicePixelRatio,layer.maxRatio,Math.sqrt(layer.maxPixels/(w*h)));
+  const width=Math.max(1,Math.floor(w*ratio)), height=Math.max(1,Math.floor(h*ratio));
+  if(canvas.width!==width||canvas.height!==height) {
+    canvas.width=width;
+    canvas.height=height;
+  }
+  ctx.setTransform(width/w,0,0,height/h,0,0);
+  ctx.imageSmoothingQuality=layer.opaque?'medium':'low';
+  if(!layer.opaque) ctx.clearRect(0,0,w,h);
+  return ctx;
 }
 
 function picture(ctx,name,x,y,width,angle=0,opacity=1) {
+  if(opacity<=0) return;
   const image=flightImage(name);
-  if(!image?.naturalWidth||opacity<=0) return;
+  if(!image?.naturalWidth) return;
   const height=width*image.naturalHeight/image.naturalWidth;
   ctx.save();
   ctx.globalAlpha=clamp(opacity,0,1);
@@ -64,29 +70,46 @@ function picture(ctx,name,x,y,width,angle=0,opacity=1) {
 }
 
 function cover(ctx,name,w,h,x,y,alpha,scale=1) {
+  if(alpha<=0) return;
   const image=flightImage(name);
-  if(!image?.naturalWidth||alpha<=0) return;
+  if(!image?.naturalWidth) return;
   const width=Math.max(w,h*image.naturalWidth/image.naturalHeight)*scale;
   picture(ctx,name,w/2+x,h/2+y,width,0,alpha);
 }
 
-function smokeSprites() {
-  const image=flightImages.exhaust;
-  if(!image?.naturalWidth) return null;
-  return [0,1].map(side=>{
-    const texture=document.createElement('canvas');
-    texture.width=224;texture.height=196;
-    const ctx=texture.getContext('2d');
-    const width=image.naturalWidth/2, height=image.naturalHeight*.73;
-    ctx.drawImage(image,width*side,image.naturalHeight*.15,width,height,0,0,224,196);
-    ctx.globalCompositeOperation='destination-in';
-    const fade=ctx.createRadialGradient(112,98,60,112,98,108);
-    fade.addColorStop(0,'white');fade.addColorStop(.63,'white');fade.addColorStop(1,'#ffffff00');
-    ctx.fillStyle=fade;ctx.fillRect(0,0,224,196);
-    return texture;
-  });
+let smokeTextures=null, smokeWarmup=null;
+function warmSmoke() {
+  if(smokeWarmup) return;
+  const image=flightImage('exhaust');
+  if(!image) return;
+  const ready=image.decode?.()??Promise.resolve();
+  smokeWarmup=ready.then(async()=>{
+    if(!image.naturalWidth) return;
+    const textures=[0,1,2,3].map(variant=>{
+      const texture=document.createElement('canvas');
+      texture.width=144;
+      texture.height=126;
+      const ctx=texture.getContext('2d');
+      if(!ctx) return null;
+      const side=variant%2, cropWidth=image.naturalWidth/2, cropHeight=image.naturalHeight*.73;
+      ctx.save();
+      ctx.translate(72,63);
+      ctx.rotate(variant<2?-.23:.29);
+      if(variant>1) ctx.scale(-1,1);
+      ctx.drawImage(image,cropWidth*side,image.naturalHeight*.15,cropWidth,cropHeight,-72,-63,144,126);
+      ctx.restore();
+      ctx.globalCompositeOperation='destination-in';
+      const fade=ctx.createRadialGradient(72,63,38,72,63,68);
+      fade.addColorStop(0,'white');fade.addColorStop(.63,'white');fade.addColorStop(1,'#ffffff00');
+      ctx.fillStyle=fade;
+      ctx.fillRect(0,0,144,126);
+      return texture;
+    });
+    smokeTextures=typeof createImageBitmap==='function'?
+      await Promise.all(textures.map(async texture=>texture?createImageBitmap(texture).catch(()=>texture):null)):textures;
+  }).catch(()=>{});
 }
-let smokeTextures=null;
+const smokeParticle=kind=>kind==='dust'||kind==='smoke';
 const scenery=[
   ['bluelace',.23,.30,.40,.48],['suncloud',.85,-.13,.32,.61],['rosecloud',.10,-.47,.37,.67],
   ['suncloud',.60,-.82,.33,.51],['bluelace',.81,-1.13,.54,.53],['rosecloud',.08,-1.59,.52,.73],
@@ -105,6 +128,36 @@ class FlightVisuals {
     this.fired=false;
     this.detachments=0;
     this.wake=0;
+    this.world=flightLayer('flight-world',1_850_000,1.35,true);
+    this.rear=flightLayer('sky',780_000,1.05);
+    this.front=flightLayer('flight-front',720_000,1.05);
+    this.lastWorldPaint=-Infinity;
+    this.viewport=null;
+    this.padFrame=false;
+    this.slowFrames=0;
+    this.compact=false;
+    this.front.canvas.hidden=false;
+    warmSmoke();
+  }
+
+  release() {
+    for(const {canvas} of [this.world,this.rear,this.front]) {
+      canvas.width=1;
+      canvas.height=1;
+    }
+  }
+
+  adjustEffects(dt,waiting) {
+    if(waiting||this.compact||!dt) return;
+    this.slowFrames=dt>.044?this.slowFrames+1:Math.max(0,this.slowFrames-1);
+    if(this.slowFrames<3) return;
+    this.compact=true;
+    this.world.maxPixels=1_050_000;
+    this.rear.maxPixels=380_000;
+    this.front.canvas.hidden=true;
+    this.front.canvas.width=1;
+    this.front.canvas.height=1;
+    this.lastWorldPaint=-Infinity;
   }
 
   react(a) {
@@ -172,9 +225,6 @@ class FlightVisuals {
     ctx.globalAlpha=night;ctx.fillStyle=dark;ctx.fillRect(0,0,w,h);ctx.globalAlpha=1;
     cover(ctx,'stratosky',w,h,-drift*.55,Math.sin(scroll/h*.44)*h*.054,night*.78,1.22);
 
-    const ground=document.getElementById('pad-view');
-    ground.style.opacity=String(1-smooth(.22,2.7,u));
-    ground.style.transform='translate3d('+(-drift*.52)+'px,'+(scroll*.76)+'px,0) scale('+(1+.075*smooth(.06,1.5,u))+')';
     const far=smooth(3.7,7.8,u);
     if(far>.01) {
       for(let i=0;i<80;i++) {
@@ -211,6 +261,13 @@ class FlightVisuals {
           Math.min(w*.35,h*.60),-.13,smooth(begin+2,begin+8,u)*.64);
       }
     }
+  }
+
+  ground(c) {
+    const {u,drift,scroll}=c;
+    const ground=document.getElementById('pad-view');
+    ground.style.opacity=String(1-smooth(.22,2.7,u));
+    ground.style.transform='translate3d('+(-drift*.52)+'px,'+(scroll*.76)+'px,0) scale('+(1+.075*smooth(.06,1.5,u))+')';
   }
 
   clouds(ctx,c,front) {
@@ -271,7 +328,7 @@ class FlightVisuals {
   }
 
   airTrails(ctx,a,c,front) {
-    if(reducedMotion()) return;
+    if(this.compact||reducedMotion()) return;
     const {w,h,u,scroll}=c;
     if(a.falling) return;
     const speed=clamp(a.sim.v/4.2,0,1.35);
@@ -306,7 +363,7 @@ class FlightVisuals {
       vy:options.vy??(kind==='dust'?-16+r()*35:kind==='spark'?126+r()*177:40+r()*86),
       radius:options.radius??(kind==='spark'?1.5+r()*2.2:kind==='dust'?24+r()*28:14+r()*18),
       life:options.life??(kind==='spark'?.25+r()*.45:kind==='dust'?1.45+r()*1.25:1.04+r()*.82),
-      texture:Math.floor(r()*2),mirror:r()<.5?-1:1,age:0,turn:(r()-.5)*2,
+      texture:Math.floor(r()*4),age:0,
     });
   }
 
@@ -320,14 +377,16 @@ class FlightVisuals {
   updateParticles(a,c,nozzles,dt) {
     if(dt<=0) return;
     const air=1-smooth(3.2,7,c.u);
-    const simple=reducedMotion();
+    const simple=this.compact||reducedMotion();
+    // Distribute the cloud across the nozzles instead of creating a full cloud per engine.
+    const sharing=Math.sqrt(Math.max(1,nozzles.length));
     for(const [part,power] of nozzles) {
       const pos=this.nozzlePoint(part,c);
-      const speed=(air*29+19)*Math.sqrt(power)*(simple?.61:1);
+      const wet=waterBoosters.has(part.id);
+      const speed=(air*20+15)*Math.sqrt(power)*(simple?.58:1)/sharing;
       let debt=(this.emission.get(part.key)??0)+dt*speed;
       while(debt>=1) {
-        const wet=waterBoosters.has(part.id);
-        const puff=!wet&&noise(this.serial+17)<air*.79;
+        const puff=!wet&&noise(this.serial+17)<air*.77;
         const kind=wet?'drop':puff?'smoke':'spark';
         this.emit(kind,pos.x,pos.y+(puff?20:7)*c.zoom,c,wet?{
           radius:(2+noise(this.serial+92)*4)*c.zoom,vy:130+noise(this.serial+55)*80,life:.32+noise(this.serial+14)*.48,
@@ -336,9 +395,9 @@ class FlightVisuals {
       }
       this.emission.set(part.key,debt);
       if(this.ignite) {
-        for(let i=0;i<(simple?5:12);i++) {
+        for(let i=0;i<Math.ceil((simple?5:12)/sharing);i++) {
           const dust=c.u<.17;
-          this.emit(dust?'dust':'spark',pos.x+(noise(i+11)-.5)*c.h*.038,(dust?Math.max(pos.y+4,c.h*.802):pos.y)+noise(i+71)*22,c,{
+          this.emit(dust?'dust':wet?'drop':'spark',pos.x+(noise(i+11)-.5)*c.h*.038,(dust?Math.max(pos.y+4,c.h*.802):pos.y)+noise(i+71)*22,c,{
             vx:(i%2===0?1:-1)*(57+noise(i+11)*(dust?243:138)),
             vy:dust?(-41+noise(i+2)*38):(48+noise(i+29)*145),
             front:i%5===0,
@@ -348,7 +407,7 @@ class FlightVisuals {
       }
     }
     if(nozzles.length&&a.sim.t<.95&&c.u<.25) {
-      this.wake+=dt*(simple?20:61);
+      this.wake+=dt*(simple?12:26);
       while(this.wake>=1) {
         const n=this.serial+7, direction=n%2===0?-1:1;
         this.emit('dust',c.w*.50+direction*noise(n)*c.h*.095,c.h*.821,c,{
@@ -362,18 +421,26 @@ class FlightVisuals {
     });
     this.ignite=false;this.separated=false;
     const drag=Math.exp(-1.55*dt);
-    for(const p of this.particles) {
+    const particleLimit=simple?56:100, cloudLimit=simple?20:42;
+    const visible=[];
+    let clouds=0;
+    for(let i=this.particles.length-1;i>=0&&visible.length<particleLimit;i--) {
+      const p=this.particles[i];
       p.age+=dt;p.x+=p.vx*dt;p.y+=p.vy*dt;
       p.vx*=p.kind==='spark'?1:drag;
       p.vy+=dt*(p.kind==='dust'?26:p.kind==='smoke'?8:28);
+      const y=p.y+c.scroll, isCloud=smokeParticle(p.kind);
+      if(p.age>=p.life||y>c.h+125||y< -125||p.x< -125||p.x>c.w+125||(isCloud&&clouds>=cloudLimit)) continue;
+      if(isCloud) clouds++;
+      visible.push(p);
     }
-    this.particles=this.particles.filter(p=>p.age<p.life&&p.y+c.scroll<c.h+260).slice(-360);
+    this.particles=visible.reverse();
   }
 
   paintParticles(ctx,c,front) {
     ctx.save();
     for(const p of this.particles) {
-      if(p.front!==front) continue;
+      if(front!==null&&p.front!==front) continue;
       const age=p.age/p.life, y=p.y+c.scroll;
       if(p.kind==='drop') {
         ctx.globalAlpha=.88*(1-age);
@@ -387,20 +454,20 @@ class FlightVisuals {
         ctx.lineCap='round';ctx.beginPath();
         ctx.moveTo(p.x,y);ctx.lineTo(p.x-p.vx*.026,y-p.vy*.039);ctx.stroke();
       } else {
-        const grow=p.kind==='dust'?4:2.55;
-        const radius=p.radius*(.75+grow*(1-Math.exp(-2.2*p.age)));
-        ctx.save();ctx.translate(p.x,y);ctx.rotate(p.turn*(.5+p.age*.28));
-        ctx.globalAlpha=(p.kind==='dust'?.85:.57)*(1-age)**.84;
-        smokeTextures??=smokeSprites();
-        if(smokeTextures) {
-          ctx.scale(p.mirror,1);
-          ctx.drawImage(smokeTextures[p.texture],-radius*1.12,-radius,radius*2.24,radius*2);
+        const dust=p.kind==='dust', grow=dust?3.5:2.55;
+        const radius=Math.min(dust?110:84,p.radius*(.75+grow*(1-Math.exp(-2.2*p.age))));
+        if(p.x+radius*1.12<0||p.x-radius*1.12>c.w||y+radius<0||y-radius>c.h) continue;
+        ctx.globalAlpha=(dust?.82:.61)*(1-age)**.84;
+        const texture=smokeTextures?.[p.texture];
+        if(texture) {
+          ctx.drawImage(texture,p.x-radius*1.12,y-radius,radius*2.24,radius*2);
         } else {
-          const mist=ctx.createRadialGradient(0,0,0,0,0,radius);
-          mist.addColorStop(0,'#fff6df');mist.addColorStop(1,'#ffffff00');ctx.fillStyle=mist;
-          ctx.fillRect(-radius,-radius,radius*2,radius*2);
+          ctx.globalAlpha*=.30;
+          ctx.fillStyle='#fff5df';
+          ctx.beginPath();
+          ctx.ellipse(p.x,y,radius*.73,radius*.58,0,0,Math.PI*2);
+          ctx.fill();
         }
-        ctx.restore();
       }
     }
     ctx.restore();
@@ -413,14 +480,22 @@ class FlightVisuals {
     const length=(61+Math.sin(t*41)*8+Math.sin(t*64)*5+Math.min(61,a.sim.v*13))*zoom*Math.sqrt(power);
     ctx.save();ctx.translate(point.x,point.y);ctx.rotate(c.angle);
     const wet=waterBoosters.has(part.id);
+    const flame=wet?null:flightImages.enginefire;
+    if(this.compact&&flame?.naturalWidth) {
+      const jetWidth=Math.min(width*2.8,length*.59);
+      ctx.drawImage(flame,-jetWidth/2,-length*.04,jetWidth,length*1.26);
+      ctx.restore();
+      return;
+    }
     const core=ctx.createLinearGradient(0,0,0,length);
     core.addColorStop(0,wet?'#f0ffff':'#fff9d5');core.addColorStop(.23,wet?'#bbf5ff':'#ffe094');
     core.addColorStop(.52,wet?'#6acff0':c.u>6?'#90d9ff':'#ffb35e');
     core.addColorStop(1,wet?'#72c6ff00':'#ff836100');
-    const light=ctx.createRadialGradient(0,length*.25,1,0,length*.25,length*.83);
-    light.addColorStop(0,wet?'#91e7ff82':'#ffc47199');light.addColorStop(1,'#ffad4500');
-    ctx.fillStyle=light;ctx.fillRect(-length,length*-.63,length*2,length*1.8);
-    const flame=wet?null:flightImages.enginefire;
+    if(!this.compact) {
+      const light=ctx.createRadialGradient(0,length*.25,1,0,length*.25,length*.83);
+      light.addColorStop(0,wet?'#91e7ff82':'#ffc47199');light.addColorStop(1,'#ffad4500');
+      ctx.fillStyle=light;ctx.fillRect(-length,length*-.63,length*2,length*1.8);
+    }
     if(flame?.naturalWidth) {
       ctx.save();
       ctx.globalAlpha=.88+.09*Math.sin(t*28);
@@ -489,25 +564,46 @@ class FlightVisuals {
   }
 
   render(a,rocket,dt) {
-    const {w,h,contexts:[world,rear,front]}=flightContexts(['flight-world','sky','flight-front']);
+    const w=document.documentElement.clientWidth, h=innerHeight;
     this.react(a);
     const c=this.camera(a,rocket,w,h);
-    this.background(world,a,c);
-    this.clouds(world,c,false);
-    this.flybys(world,a,c);
-    this.airTrails(rear,a,c,false);
+    const resized=this.viewport?.w!==w||this.viewport?.h!==h||this.viewport?.ratio!==devicePixelRatio;
+    this.viewport={w,h,ratio:devicePixelRatio};
+    const waiting=a.elapsed<0&&a.sim.t===0;
+    this.adjustEffects(dt,waiting);
+    if(waiting&&this.padFrame&&!resized) return c;
+    this.ground(c);
+    // Keep scenery at 30 fps. The rocket and its local effects can still follow the screen refresh.
+    const now=performance.now();
+    if(resized||dt===0||now-this.lastWorldPaint>=(this.compact?50:32)) {
+      const world=prepareLayer(this.world,w,h);
+      if(world) {
+        this.background(world,a,c);
+        this.clouds(world,c,false);
+        this.flybys(world,a,c);
+      }
+      this.lastWorldPaint=now;
+    }
+    const rear=prepareLayer(this.rear,w,h);
+    const front=this.compact?null:prepareLayer(this.front,w,h);
     const power=a.sim.done?[]:rocket.pieces.flatMap(p=>{
       const strength=a.sim.flare.get(p.key);
       return strength?[[p,strength]]:[];
     });
     this.updateParticles(a,c,power,dt);
-    this.paintParticles(rear,c,false);
-    for(const [part,strength] of power) this.plume(rear,part,strength,a,c);
-    this.parachute(rear,a,c,rocket);
-    this.clouds(front,c,true);
-    this.airTrails(front,a,c,true);
-    this.paintParticles(front,c,true);
-    for(const [part,strength] of power) this.ignitionGlow(front,part,strength,c);
+    if(rear) {
+      this.airTrails(rear,a,c,false);
+      this.paintParticles(rear,c,front?false:null);
+      for(const [part,strength] of power) this.plume(rear,part,strength,a,c);
+      this.parachute(rear,a,c,rocket);
+    }
+    if(front) {
+      this.clouds(front,c,true);
+      this.airTrails(front,a,c,true);
+      this.paintParticles(front,c,true);
+      for(const [part,strength] of power) this.ignitionGlow(front,part,strength,c);
+    }
+    this.padFrame=waiting;
     return c;
   }
 }

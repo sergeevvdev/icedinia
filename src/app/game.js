@@ -164,20 +164,22 @@ function art(id,level=1,flip=false) {
   return '<span class="artwork" style="transform:'+direction+
     '"><span class="sprite" style="--sprite:var(--asset-'+asset+');filter:'+filter+'"></span></span>';
 }
+const visualHeight=id=>id==='F03'?156:shapes[models[id].kind][1];
 function visualSize(id,level) {
   const size=shapes[models[id].kind];
   const [width,height]=artworkSize[partArtwork(id,level)]??size;
-  return [size[1]*width/height,size[1]];
+  const displayHeight=visualHeight(id);
+  return [displayHeight*width/height,displayHeight];
 }
 const countParts=core=>core.reduce((n,p)=>n+sparkCount(p)+p.sides.filter(Boolean).length,0);
-const verticalJoin=2;
-const sideJoin=4;
+const verticalGap=7;
+const sideGap=11;
 const engineGap=8;
 function sidePosition(p,w,h,side) {
-  return {x:side?p.w/2+sideJoin:-p.w/2-w-sideJoin,y:p.y+(p.h-h)/2};
+  return {x:side?p.w/2+sideGap:-p.w/2-w-sideGap,y:p.y+(p.h-h)/2};
 }
 function geometry(core,levelFor=currentLevel) {
-  const total=core.reduce((n,p)=>n+shapes[models[p.id].kind][1],0)+Math.max(0,core.length-1)*verticalJoin;
+  const total=core.reduce((n,p)=>n+visualHeight(p.id),0)+Math.max(0,core.length-1)*verticalGap;
   let y=-total/2, stage=0;
   const pieces=[], axis=[];
   core.forEach((p,index)=>{
@@ -201,7 +203,7 @@ function geometry(core,levelFor=currentLevel) {
       pieces.push({id:instance.id,key:instance.key,anchor:p.key,index,side,stage,...sidePosition(main,w*scale,height*scale,side),w:w*scale,h:height*scale});
     });
     if(models[p.id].kind==='joint') stage++;
-    y+=h+verticalJoin;
+    y+=h+verticalGap;
   });
   return {pieces,axis,total,width:2*pieces.reduce((bound,p)=>Math.max(bound,-p.x,p.x+p.w),0)};
 }
@@ -220,7 +222,7 @@ function matching(core,id,level) {
   return rows.concat(Array.from({length:core.length+1},(_,index)=>{
     if(!adjacency(core[index-1]?.id,id)||!adjacency(id,core[index]?.id)) return null;
     const seam=index>0&&index<core.length;
-    return {index,side:null,x:-w/2,y:!core.length?-h/2:seam?axis[index].y:!index?axis[0].y-h-verticalJoin:axis.at(-1).y+axis.at(-1).h+verticalJoin,w,h,kind:seam?'between':'whole'};
+    return {index,side:null,x:-w/2,y:!core.length?-h/2:seam?axis[index].y:!index?axis[0].y-h-verticalGap:axis.at(-1).y+axis.at(-1).h+verticalGap,w,h,kind:seam?'between':'whole'};
   }).filter(Boolean));
 }
 function pullPart(core,mount) {
@@ -300,6 +302,26 @@ function mountedCore(core,port,id) {
 }
 const rectangle=p=>'left:'+p.x+'px;top:'+p.y+'px;width:'+p.w+'px;height:'+p.h+'px';
 const pieceStyle=p=>rectangle(p)+';--engine-beam:'+(p.beam||0)+'px';
+function rocketCouplers({axis,pieces},excluded) {
+  const links=[];
+  for(let i=1;i<axis.length;i++) {
+    const upper=axis[i-1], lower=axis[i];
+    if(upper.key===excluded||lower.key===excluded) continue;
+    const w=Math.min(33,upper.w*.60,lower.w*.60);
+    const top=upper.y+upper.h-Math.min(11,upper.h*.22);
+    links.push({kind:'core',ends:[upper.key,lower.key],x:-w/2,y:top,w,h:lower.y+Math.min(11,lower.h*.22)-top});
+  }
+  for(const part of pieces) {
+    if(part.side==null||part.key===excluded||part.anchor===excluded) continue;
+    const host=axis[part.index];
+    const hostInset=Math.min(21,host.w*.25), partInset=Math.min(19,part.w*.35);
+    const w=hostInset+sideGap+partInset, h=clamp(part.h*.19,10,16);
+    const x=part.side?part.x-sideGap-hostInset:part.x+part.w-partInset;
+    links.push({kind:'side',ends:[host.key,part.key],x,y:part.y+part.h*.55-h/2,w,h});
+  }
+  return links;
+}
+const couplerMarkup=links=>links.map(link=>'<i aria-hidden="true" class="rocket-coupler '+link.kind+'" style="'+rectangle(link)+'"></i>').join('');
 function previewLayout(core,port) {
   if(!port) return null;
   const proposed=geometry(mountedCore(core,port,choice.id),part=>part.key===previewKey?choice.level:currentLevel(part));
@@ -322,7 +344,7 @@ function renderBuild() {
   // A single valid attachment can open its space immediately. At a junction
   // with several possible targets the position of each hitbox stays fixed.
   fixedPreview=ports.length===1?previewLayout(core,ports[0]):null;
-  const maxHeight=base.total+(choice&&!sideKinds.includes(models[choice.id].kind)?shapes[models[choice.id].kind][1]*2:0);
+  const maxHeight=base.total+(choice&&!sideKinds.includes(models[choice.id].kind)?visualHeight(choice.id)*2:0);
   const targetHeight=fixedPreview?.geometry.total??maxHeight;
   const plannedWidth=2*ports.reduce((bound,p)=>Math.max(bound,-p.x,p.x+p.w),0);
   const targetWidth=fixedPreview?.geometry.width??Math.max(base.width,plannedWidth);
@@ -352,19 +374,7 @@ function renderBuild() {
   updateJoiners(current,fixedPreview?.key);
 }
 function updateJoiners(layout,excluded) {
-  const shells=layout.axis.filter(p=>p.key!==excluded);
-  const links=[];
-  for(let i=1;i<shells.length;i++) {
-    const upper=shells[i-1], lower=shells[i];
-    if(lower.y-upper.y-upper.h>verticalJoin+1) continue;
-    const width=Math.min(32,upper.w*.60,lower.w*.60);
-    links.push('<i style="'+rectangle({x:-width/2,y:upper.y+upper.h-2,w:width,h:verticalJoin+4})+'"></i>');
-  }
-  for(const p of layout.pieces) {
-    if(p.side==null||p.key===excluded) continue;
-    links.push('<i style="'+rectangle({x:p.side?p.x-sideJoin-2:p.x+p.w-2,y:p.y+p.h*.49-5,w:sideJoin+4,h:10})+'"></i>');
-  }
-  $('construction-joiners').innerHTML=links.join('');
+  $('construction-joiners').innerHTML=couplerMarkup(rocketCouplers(layout,excluded));
 }
 function highlightPort(index) {
   if(previewPort===index || !$('placement-ghost')) return;
@@ -721,7 +731,7 @@ function launch() {
 }
 let attempt=null;
 function startMotor() {
-  if(!window.AudioContext) return null;
+  if(!window.AudioContext||state.audio.muted||!state.audio.sfx) return null;
   try {
     audioCtx??=new AudioContext();
     audioCtx.resume().catch(()=>{});
@@ -760,10 +770,12 @@ function stopMotor(a) {
   motor.source.onended=()=>{motor.source.disconnect();motor.tone.disconnect();motor.volume.disconnect();};
 }
 function createFlightRocket(a) {
-  const {pieces,total,width}=geometry(a.core,part=>levelOf(part,a.levels,a.tuned));
-  $('f-rocket').innerHTML=pieces.map(p=>'<div class="piece" style="'+pieceStyle(p)+'">'+
+  const layout=geometry(a.core,part=>levelOf(part,a.levels,a.tuned));
+  const {pieces,total,width}=layout, links=rocketCouplers(layout), element=$('f-rocket');
+  element.innerHTML=couplerMarkup(links)+pieces.map(p=>'<div class="piece" style="'+pieceStyle(p)+'">'+
     art(p.id,levelOf(p,a.levels,a.tuned),p.side===0)+(models[p.id].kind==='tank'?'<span hidden class="empty-tank" aria-label="Бак пуст">∅</span>':'')+'</div>').join('');
-  return {total,width,pieces:pieces.map((p,i)=>({...p,element:$('f-rocket').children[i]}))};
+  return {total,width,dropCount:0,links:links.map((link,i)=>({...link,element:element.children[i]})),
+    pieces:pieces.map((p,i)=>({...p,element:element.children[links.length+i]}))};
 }
 function paintFlight(dt=0) {
   const {sim,elapsed,falling}=attempt;
@@ -771,6 +783,10 @@ function paintFlight(dt=0) {
   const view=attempt.visuals.render(attempt,rocket,dt);
   $('f-rocket').style.transform='translate3d('+view.x+'px,'+view.y+'px,0) rotate('+view.angle+'rad) scale('+view.zoom+')';
   const liveParts=new Map(sim.groups.flat().map(part=>[part.key,part]));
+  if(rocket.dropCount!==sim.drops.length) {
+    rocket.dropCount=sim.drops.length;
+    for(const link of rocket.links) link.element.hidden=link.ends.some(key=>!liveParts.has(key));
+  }
   for(const part of rocket.pieces) {
     const dropped=sim.drops.find(d=>part.stage>d.next&&part.stage<=d.stage);
     const since=dropped?sim.t-dropped.time:0;
@@ -840,8 +856,8 @@ function paintFlight(dt=0) {
 }
 function frame(timestamp) {
   if(!attempt||mode==='finale'||mode==='result') return;
-  const a=attempt, realDt=a.stamp==null?0:Math.min(.075,(timestamp-a.stamp)/1000);
-  const dt=realDt*(developer?.speed??1);
+  const a=attempt, realDt=a.stamp==null?0:Math.min(.25,(timestamp-a.stamp)/1000);
+  const dt=Math.min(.40,realDt*(developer?.speed??1));
   a.stamp=timestamp;
   if(!a.paused && !document.hidden) {
     a.elapsed+=dt;
@@ -855,7 +871,7 @@ function frame(timestamp) {
       if(!state.freeMode&&a.sim.u>=route.at(-1).u) {results();return;}
     } else if(a.sim.done) a.falling+=dt;
     if(a.falling>(a.sim.failed?1.3:descentSeconds)) {results();return;}
-    paintFlight(realDt);
+    paintFlight(Math.min(.075,realDt));
   }
   updateMotor(a);
   requestAnimationFrame(frame);
@@ -885,9 +901,9 @@ function routeRecap(record) {
 }
 let finaleTimer;
 function startFinale(rocket) {
-  const {pieces,total,width}=geometry(rocket);
+  const layout=geometry(rocket), {pieces,total,width}=layout;
   const zoom=Math.min(.63,168/Math.max(1,total),150/Math.max(1,width));
-  const ship=pieces.map(p=>'<span class="piece" style="'+pieceStyle(p)+'">'+
+  const ship=couplerMarkup(rocketCouplers(layout))+pieces.map(p=>'<span class="piece" style="'+pieceStyle(p)+'">'+
     art(p.id,currentLevel(p),p.side===0)+'</span>').join('');
   const colors=['#ffd86b','#ff9fc6','#8eeddd','#b6cbff','#fff3bd'];
   const celebration=Array.from({length:34},(_,i)=>
@@ -952,6 +968,7 @@ function showResult(result) {
 function returnHome() {
   if($('modal').open) $('modal').close();
   stopMotor(attempt);
+  attempt?.visuals.release();
   attempt=null;mode='';notice='';
   $('flight').hidden=true;$('app').hidden=false;
   if(state.pendingResult&&!readOnly){state.pendingResult=null;save();}
@@ -1194,7 +1211,10 @@ new ResizeObserver(()=>{if(!attempt&&!dragging?.carrier) renderBuild();}).observ
 new ResizeObserver(refreshTray).observe($('catalog'));
 $('catalog').addEventListener('scroll',refreshTray,{passive:true});
 document.addEventListener('visibilitychange',()=>{
-  if(attempt) updateMotor(attempt);
+  if(attempt) {
+    attempt.stamp=null;
+    updateMotor(attempt);
+  }
   syncAudio();
 });
 document.addEventListener('input',event=>{
